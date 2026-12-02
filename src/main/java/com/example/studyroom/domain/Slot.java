@@ -1,0 +1,41 @@
+package com.example.studyroom.domain;
+
+import java.time.LocalTime;
+
+/**
+ * 时段定义
+ * 系统只支持三个固定时段，因此不单独建表，用枚举承载
+ */
+public enum Slot {
+
+    MORNING("08:00", "12:00"),      // 上午场
+    AFTERNOON("13:00", "17:00"),    // 下午场
+    EVENING("18:00", "22:00");      // 晚场
+
+    private final LocalTime start; // 时段开始
+    private final LocalTime end;   // 时段结束
+
+    Slot(String start, String end) {
+        this.start = LocalTime.parse(start);
+        this.end = LocalTime.parse(end);
+    }
+
+    public LocalTime getStart() {
+        return start;
+    }
+
+    public LocalTime getEnd() {
+        return end;
+    }
+
+    /** 编码转枚举，非法编码直接抛参数错误 */
+    public static Slot of(String code) {
+        for (Slot s : values()) {
+            if (s.name().equalsIgnoreCase(code)) {
+                return s;
+            }
+        }
+        throw new com.example.studyroom.common.BizException(
+                com.example.studyroom.common.ErrorCode.PARAM_ERROR, "时段编码非法：" + code);
+    }
+}

@@ -1,0 +1,53 @@
+package com.example.studyroom.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.example.studyroom.entity.Reservation;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 预约 Mapper
+ * 所有状态流转都用「带前置状态的 UPDATE」实现 CAS，
+ * 靠影响行数判断是否抢到，杜绝读-改-写之间的竞态。
+ */
+@Mapper
+public interface ReservationMapper extends BaseMapper<Reservation> {
+
+    /**
+     * 超时释放：只有「待签到且仍占用」的记录能被改成已过期
+     * 释放时必须把 active_flag 置 NULL，否则唯一索引仍认为座位被占
+     * @return 影响行数，1 表示本次抢到处理权
+     */
+    @Update("UPDATE reservation SET status = 3, active_flag = NULL " +
+            "WHERE id = #{id} AND status = 0 AND active_flag = 1")
+    int casExpire(@Param("id") Long id);
+
+    /** 用户取消：待签到或已签到都允许取消，取消即释放座位 */
+    @Update("UPDATE reservation SET status = 2, active_flag = NULL " +
+            "WHERE id = #{id} AND user_id = #{userId} AND status IN (0, 1) AND active_flag = 1")
+    int casCancel(@Param("id") Long id, @Param("userId") Long userId);
+
+    /** 签到：只对待签到记录生效，重复签到影响行数为 0 */
+    @Update("UPDATE reservation SET status = 1 " +
+            "WHERE id = #{id} AND user_id = #{userId} AND status = 0")
+    int casCheckin(@Param("id") Long id, @Param("userId") Long userId);
+
+    /**
+     * 兜底扫描：找出已过签到截止时间但仍待签到的记录
+     * ZSet 延迟队列只是加速通道，DB 才是事实来源，服务宕机后靠它补齐
+     */
+    @Select("SELECT * FROM reservation WHERE status = 0 AND active_flag = 1 " +
+            "AND checkin_deadline < NOW() ORDER BY checkin_deadline LIMIT #{limit}")
+    List<Reservation> selectExpired(@Param("limit") int limit);
+
+    /** 查询某天某时段已被占用的座位 id 集合，供前端渲染座位图 */
+    @Select("SELECT seat_id FROM reservation WHERE reserve_date = #{date} " +
+            "AND slot_code = #{slotCode} AND active_flag = 1")
+    List<Long> selectOccupiedSeatIds(@Param("date") LocalDate date,
+                                     @Param("slotCode") String slotCode);
+}
