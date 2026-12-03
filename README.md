@@ -1,0 +1,158 @@
+# 自习室座位预约系统
+
+一个单体分层的座位预约后端：座位 / 预约 / 候补 / 用户 四条业务线，13 个 REST 接口。
+
+核心要解决的问题是**并发下的正确性**：同一座位同一时段绝不能被两个人同时占到；未签到的预约要自动释放并让给排队的人。
+
+---
+
+## 技术栈
+
+| 组件 | 版本 | 用途 |
+|---|---|---|
+| JDK | 17+ | 运行环境（开发用 23，编译目标 17）|
+| Spring Boot | 3.4.1 | Web / 拦截器 / 定时任务 |
+| MyBatis-Plus | 3.5.9 | 数据访问 |
+| MySQL | 8.0+ | 主数据存储，唯一索引承担并发控制 |
+| Redis | 5.0+ | refresh token 白名单、延迟队列（ZSet）|
+| JJWT | 0.12.6 | 双 token 签发与校验 |
+| Maven | 3.9+ | 构建 |
+
+---
+
+## 快速开始
+
+### 前置条件
+
+- MySQL 8 已启动，且知道 root 密码
+- Redis 已启动（默认 `127.0.0.1:6379`，无密码）
+- JDK 17+、Maven 3.9+
+
+> `mvn` 不在 PATH 里怎么办：可以直接用 IDE 运行 `StudyRoomApplication`（推荐新手），或把 Maven 的 `bin` 目录加入 PATH，再用完整路径调用 `mvn`。
+
+### 三步启动
+
+```bash
+# 1. 建库建表（注意：会 DROP 已有表，仅用于开发环境）
+mysql -uroot -p < sql/schema.sql
+
+# 2. 启动服务（数据库密码通过环境变量传入）
+export MYSQL_PASSWORD='你的 MySQL 密码'
+mvn spring-boot:run
+
+# 3. 确认启动成功（另开一个终端）
+curl -i "http://127.0.0.1:8080/api/seats?date=2026-12-10&slotCode=MORNING"
+```
+
+第 3 步返回 `HTTP/1.1 401` 且 Body 为 `{"code":40100,...}` 就是**成功**：服务活着，拦截器在正常工作，只是没带 token。
+
+启动成功的日志标志：
+
+```
+Tomcat started on port 8080 (http) with context path '/'
+Started StudyRoomApplication in X.XXX seconds
+```
+
+首次启动会自动插入 12 个座位（A101 / A102 各 6 个）和 6 个测试账号；表里已有数据时自动跳过。
+
+### 配置项
+
+| 配置 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|
+| 数据库用户 | `MYSQL_USER` | `root` | |
+| 数据库密码 | `MYSQL_PASSWORD` | 见 `application.yml` | 生产必须用环境变量覆盖 |
+| JWT 密钥 | `JWT_SECRET` | 见 `application.yml` | 生产必须用环境变量覆盖 |
+| 初始账号密码 | — | 见 `application.yml` 的 `app.init.default-password` | 仅开发环境使用 |
+
+初始账号：`demo`、`user1` ~ `user5`，密码取 `app.init.default-password` 的值。
+
+---
+
+## 接口清单
+
+| 方法 | 路径 | 需登录 | 说明 |
+|---|---|---|---|
+| POST | `/api/auth/register` | 否 | 注册 |
+| POST | `/api/auth/login` | 否 | 登录，返回 access + refresh 双 token |
+| POST | `/api/auth/refresh` | 否 | 静默续签，返回全新一对 token |
+| POST | `/api/auth/logout` | 否 | 登出，吊销 refresh token |
+| GET | `/api/auth/me` | 是 | 当前登录用户 |
+| GET | `/api/seats?date=&slotCode=` | 是 | 座位图（含该时段占用状态）|
+| POST | `/api/reservations` | 是 | 预约座位，冲突返回 `40901` |
+| PUT | `/api/reservations/{id}/cancel` | 是 | 取消预约 |
+| PUT | `/api/reservations/{id}/checkin` | 是 | 签到 |
+| GET | `/api/reservations/my` | 是 | 我的预约 |
+| POST | `/api/waitlist` | 是 | 加入候补队列 |
+| DELETE | `/api/waitlist/{id}` | 是 | 退出候补 |
+| GET | `/api/waitlist/my` | 是 | 我的候补 |
+
+时段编码固定三种：`MORNING` 08:00-12:00、`AFTERNOON` 13:00-17:00、`EVENING` 18:00-22:00。
+
+鉴权方式：请求头 `Authorization: Bearer <accessToken>`。
+
+### 调一次看看
+
+```bash
+# 登录，拿 access token
+curl -s -X POST http://127.0.0.1:8080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"user1","password":"<初始密码>"}'
+
+# 预约 5 号座位某天上午场（<accessToken> 换成上一步返回的值）
+curl -s -X POST http://127.0.0.1:8080/api/reservations \
+  -H 'Authorization: Bearer <accessToken>' \
+  -H 'Content-Type: application/json' \
+  -d '{"seatId":5,"reserveDate":"2026-12-10","slotCode":"MORNING"}'
+```
+
+---
+
+## 验证
+
+```bash
+bash scripts/smoke-test.sh
+```
+
+覆盖 5 组场景、14 项断言：登录与续签幂等、并发占座、候补递补、超时释放、重复投递幂等。
+
+> 运行前需服务已启动；脚本会占用若干座位。若上一轮残留数据导致断言失败，先清空 `reservation` 与 `waitlist` 两表，并删除 Redis 的 `delay:checkin:unchecked` 键。
+
+---
+
+## 目录结构
+
+```
+study-room-booking/
+├── sql/schema.sql              四张表 + 索引（并发控制的核心在这里）
+├── scripts/smoke-test.sh       端到端冒烟测试
+└── src/main/java/com/example/studyroom/
+    ├── controller/             REST 入口，只做参数校验与转交
+    ├── service/                业务逻辑、事务边界
+    ├── mapper/                 SQL（状态流转全部用 CAS UPDATE）
+    ├── entity/ vo/ dto/        数据模型
+    ├── security/               JWT 签发校验、拦截器、当前用户上下文
+    ├── job/                    超时释放的定时扫描
+    ├── listener/               座位释放事件的递补监听
+    ├── config/                 Web / MyBatis-Plus / 初始化数据
+    └── common/                 统一返回体、错误码、全局异常处理
+```
+
+---
+
+## 设计要点
+
+- **并发占座不靠应用层判断**：`(seat_id, reserve_date, slot_code, active_flag)` 唯一索引兜底，直接 INSERT，捕获 `DuplicateKeyException` 转 `40901`。取消/过期时把 `active_flag` 置 `NULL`，历史记录得以共存，座位可再次被预约。
+- **同一用户同时段只能占一个座位**：`(user_id, reserve_date, slot_code, active_flag)` 唯一索引，同样靠冲突判定。
+- **未签到自动释放**：Redis ZSet 延迟队列（member = 预约 id，score = 到期时间戳），1 秒轮询，用 `ZREM` 抢占消费保证多实例安全；另设 60 秒 DB 兜底扫描防漏。
+- **候补递补**：座位释放事件在事务提交后触发，按候补创建时间取队首，在单事务内完成"标记已递补 + 插入新预约"，单条失败只回滚自身。
+- **双 token**：access 30 分钟、refresh 7 天且 jti 落 Redis 白名单，兼顾无状态与可吊销；续签带 30 秒宽限期，避免多标签页并发刷新互相踢下线。
+
+---
+
+## 已知限制
+
+1. **`sql/schema.sql` 会 DROP 表**，只适用于开发环境，不要对生产库执行。
+2. **冒烟脚本不自带数据清理**：重复执行前需手工清空 `reservation` / `waitlist` 与延迟队列键，否则可能误报失败。
+3. **候补唯一键未包含状态**：用户被递补后若取消，无法再排同一座位（修法：加 `active_flag` 列并纳入唯一键）。
+4. **兜底扫描是单机 `@Scheduled`**：多实例部署会重复扫描，建议引入 ShedLock；延迟队列主链路已用 `ZREM` 抢占，本身是安全的。
+5. **延迟释放精度为 1 秒**（轮询间隔），业务上签到截止按分钟级容忍，不承诺毫秒级。

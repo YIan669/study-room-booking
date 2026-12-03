@@ -11,6 +11,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Value;   // 读取配置项的注解
 
 /**
  * 开发环境初始化数据
@@ -25,17 +26,24 @@ public class DataInitializer implements ApplicationRunner {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
 
-    public DataInitializer(SeatMapper seatMapper, UserMapper userMapper, PasswordEncoder passwordEncoder) {
+    private final String defaultPassword;   // 初始账号密码，从配置文件读取，不在代码里写死
+
+    public DataInitializer(SeatMapper seatMapper,
+                           UserMapper userMapper,
+                           PasswordEncoder passwordEncoder,
+                           @Value("${app.init.default-password:123456}") String defaultPassword) {
         this.seatMapper = seatMapper;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
+        this.defaultPassword = defaultPassword;   // 把配置值存进字段，供创建账号时使用
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        initSeats();
-        initUsers();
+        initSeats();    // 空库才插座位
+        initUsers();    // 空库才插账号
     }
+
 
     /** 两个自习室各 6 个座位 */
     private void initSeats() {
@@ -57,17 +65,21 @@ public class DataInitializer implements ApplicationRunner {
         log.info("初始化座位完成：2 个自习室共 12 个座位");
     }
 
-    /** 压测用账号：demo / user1..user5，密码统一 123456 */
+    /** 压测用账号：demo / user1..user5，密码取自 app.init.default-password */
+
     private void initUsers() {
         Long count = userMapper.selectCount(null);
         if (count != null && count > 0) {
             return;
         }
         createUser("demo", "演示账号");
+
+
         for (int i = 1; i <= 5; i++) {
             createUser("user" + i, "压测账号" + i);
         }
-        log.info("初始化测试账号完成，默认密码 123456");
+        log.info("初始化测试账号完成，密码取配置项 app.init.default-password");
+
     }
 
     private void createUser(String username, String nickname) {
@@ -78,7 +90,7 @@ public class DataInitializer implements ApplicationRunner {
         }
         User u = new User();
         u.setUsername(username);
-        u.setPassword(passwordEncoder.encode("123456"));
+        u.setPassword(passwordEncoder.encode(defaultPassword));
         u.setNickname(nickname);
         u.setRole(0);
         u.setStatus(1);
