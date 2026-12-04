@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -27,10 +28,21 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
             "WHERE id = #{id} AND status = 0 AND active_flag = 1")
     int casExpire(@Param("id") Long id);
 
-    /** 用户取消：待签到或已签到都允许取消，取消即释放座位 */
-    @Update("UPDATE reservation SET status = 2, active_flag = NULL " +
+    /** 用户取消：待签到或已签到都允许取消，取消即释放座位并记录取消时间 */
+    @Update("UPDATE reservation SET status = 2, active_flag = NULL, cancel_time = #{cancelTime} " +
             "WHERE id = #{id} AND user_id = #{userId} AND status IN (0, 1) AND active_flag = 1")
-    int casCancel(@Param("id") Long id, @Param("userId") Long userId);
+    int casCancel(@Param("id") Long id, @Param("userId") Long userId,
+                  @Param("cancelTime") LocalDateTime cancelTime);
+
+    /**
+     * 统计某用户在一个自然月内成功取消的预约条数
+     * 配额从预约明细派生，不单独存计数：取消记录被清掉，次数自然归零
+     */
+    @Select("SELECT COUNT(*) FROM reservation WHERE user_id = #{userId} AND status = 2 " +
+            "AND cancel_time >= #{start} AND cancel_time < #{end}")
+    int countCancelled(@Param("userId") Long userId,
+                       @Param("start") LocalDateTime start,
+                       @Param("end") LocalDateTime end);
 
     /** 签到：只对待签到记录生效，重复签到影响行数为 0 */
     @Update("UPDATE reservation SET status = 1 " +

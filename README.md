@@ -55,6 +55,16 @@ Started StudyRoomApplication in X.XXX seconds
 
 首次启动会自动插入 12 个座位（A101 / A102 各 6 个）和 6 个测试账号；表里已有数据时自动跳过。
 
+### 已有数据库的升级
+
+**不要为了加字段去重跑 `schema.sql`，它会 DROP 表。** 已有数据时执行增量脚本：
+
+```bash
+mysql -uroot -p < sql/migration/V1__add_cancel_time.sql
+```
+
+迁移脚本是幂等的，重复执行不会报错。
+
 ### 配置项
 
 | 配置 | 环境变量 | 默认值 | 说明 |
@@ -79,7 +89,7 @@ Started StudyRoomApplication in X.XXX seconds
 | GET | `/api/auth/me` | 是 | 当前登录用户 |
 | GET | `/api/seats?date=&slotCode=` | 是 | 座位图（含该时段占用状态）|
 | POST | `/api/reservations` | 是 | 预约座位，冲突返回 `40901` |
-| PUT | `/api/reservations/{id}/cancel` | 是 | 取消预约 |
+| PUT | `/api/reservations/{id}/cancel` | 是 | 取消预约，受时间窗与月度配额约束，见下方说明 |
 | PUT | `/api/reservations/{id}/checkin` | 是 | 签到 |
 | GET | `/api/reservations/my` | 是 | 我的预约 |
 | POST | `/api/waitlist` | 是 | 加入候补队列 |
@@ -89,6 +99,15 @@ Started StudyRoomApplication in X.XXX seconds
 时段编码固定三种：`MORNING` 08:00-12:00、`AFTERNOON` 13:00-17:00、`EVENING` 18:00-22:00。
 
 鉴权方式：请求头 `Authorization: Bearer <accessToken>`。
+
+**取消预约的约束**（配置项见 `app.booking.*`）：
+
+| 规则 | 错误码 | 说明 |
+|---|---|---|
+| 距开课不足 15 分钟 | `40907` | 仅约束「未签到」的预约；已签到的可正常取消 |
+| 自然月内已取消满 3 次 | `40906` | 按取消动作发生的月份统计，时区 `Asia/Shanghai`；超时释放（status=3）不计入 |
+
+被拒时预约状态不变，不会出现“报错了但座位已释放”的情况。
 
 ### 调一次看看
 
@@ -113,7 +132,7 @@ curl -s -X POST http://127.0.0.1:8080/api/reservations \
 bash scripts/smoke-test.sh
 ```
 
-覆盖 5 组场景、14 项断言：登录与续签幂等、并发占座、候补递补、超时释放、重复投递幂等。
+覆盖 5 组场景、20 项断言：登录与续签幂等、并发占座、候补递补、超时释放、重复投递幂等、取消时间窗与月度配额。
 
 脚本会自己做三件事，**不需要人工准备任何数据**：
 
@@ -131,6 +150,7 @@ bash scripts/smoke-test.sh
 ```
 study-room-booking/
 ├── sql/schema.sql              四张表 + 索引（并发控制的核心在这里）
+├── sql/migration/              增量 DDL，已建好的库升级时执行这里，不要重跑 schema.sql
 ├── scripts/smoke-test.sh       端到端冒烟测试
 └── src/main/java/com/example/studyroom/
     ├── controller/             REST 入口，只做参数校验与转交

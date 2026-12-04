@@ -63,6 +63,7 @@ CREATE TABLE `reservation`
     `slot_start`       DATETIME        NOT NULL COMMENT '时段开始时间',
     `slot_end`         DATETIME        NOT NULL COMMENT '时段结束时间',
     `checkin_deadline` DATETIME        NOT NULL COMMENT '签到截止时间，超时未签到则释放',
+    `cancel_time`      DATETIME                 DEFAULT NULL COMMENT '取消时间，自然月取消次数统计依据',
     `status`           TINYINT         NOT NULL DEFAULT 0 COMMENT '状态：0-待签到 1-已签到 2-已取消 3-已过期释放',
     `source`           TINYINT         NOT NULL DEFAULT 0 COMMENT '来源：0-自主预约 1-候补递补',
     `active_flag`      TINYINT                  DEFAULT 1 COMMENT '占用标记：1-占用中 NULL-已释放（参与唯一索引）',
@@ -72,6 +73,7 @@ CREATE TABLE `reservation`
     UNIQUE KEY `uk_seat_date_slot_flag` (`seat_id`, `reserve_date`, `slot_code`, `active_flag`) COMMENT '并发占座的最终防线',
     UNIQUE KEY `uk_user_date_slot_flag` (`user_id`, `reserve_date`, `slot_code`, `active_flag`) COMMENT '同一用户同一时段只能占一个座位',
     KEY `idx_user_date` (`user_id`, `reserve_date`) COMMENT '我的预约列表查询',
+    KEY `idx_user_status_cancel` (`user_id`, `status`, `cancel_time`) COMMENT '自然月取消次数统计',
     KEY `idx_status_deadline` (`status`, `checkin_deadline`) COMMENT '兜底扫描超时未签到'
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT '预约表';

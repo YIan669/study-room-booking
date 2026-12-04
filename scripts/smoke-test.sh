@@ -6,6 +6,8 @@
 set -u
 BASE="${BASE:-http://127.0.0.1:8080}"
 DATE="${1:-$(date -d "+1 day" +%F)}"
+DATE2="$(date -d "+2 day" +%F)"
+DATE3="$(date -d "+3 day" +%F)"
 TODAY="$(date +%F)"
 PASS=0
 FAIL=0
@@ -102,6 +104,12 @@ login() {
 }
 access_of() { echo "$1" | grep -o '"accessToken":"[^"]*"' | cut -d'"' -f4; }
 refresh_of(){ echo "$1" | grep -o '"refreshToken":"[^"]*"' | cut -d'"' -f4; }
+
+# 直接执行 SQL，用于造测试夹具（时间旅行、伪造历史记录）
+sql() {
+  "$MYSQL_CLI" -uroot -p"$MYSQL_PASSWORD" -N -B -e "USE $DB_NAME; $1" 2>&1 \
+    | grep -v 'Using a password' | tr -d '\r'
+}
 
 # ---------------------------------------------------------------
 preflight
@@ -251,6 +259,98 @@ if [ -n "$RID4" ]; then
 else
   bad "user4 预约失败：$R4"
 fi
+
+# ---------------------------------------------------------------
+title "6. 取消新规：开课前 15 分钟时间窗 + 每月 3 次配额"
+# 时间窗无法靠真实时间构造，直接改库里的 slot_start 做时间旅行
+T2=$(access_of "$(login user2)")
+
+# 6.1 距开课 16 分钟（>15），应当允许取消
+R61=$(curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $T2" \
+      -H 'Content-Type: application/json' \
+      -d "{\"seatId\":4,\"reserveDate\":\"$DATE\",\"slotCode\":\"MORNING\"}")
+RID61=$(echo "$R61" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+if [ -n "$RID61" ]; then
+  sql "UPDATE reservation SET slot_start = DATE_ADD(NOW(), INTERVAL 16 MINUTE) WHERE id = $RID61;" > /dev/null
+  C61=$(curl -s -X PUT "$BASE/api/reservations/$RID61/cancel" -H "Authorization: Bearer $T2")
+  echo "$C61" | grep -q '"code":0' \
+    && ok "距开课 16 分钟：取消成功" \
+    || bad "距开课 16 分钟却取消失败 → $C61"
+else
+  bad "user2 预约失败：$R61"
+fi
+
+# 6.2 距开课 14 分钟（<15），必须拒绝，且预约状态不能变
+R62=$(curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $T2" \
+      -H 'Content-Type: application/json' \
+      -d "{\"seatId\":5,\"reserveDate\":\"$DATE\",\"slotCode\":\"MORNING\"}")
+RID62=$(echo "$R62" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+if [ -n "$RID62" ]; then
+  sql "UPDATE reservation SET slot_start = DATE_ADD(NOW(), INTERVAL 14 MINUTE) WHERE id = $RID62;" > /dev/null
+  C62=$(curl -s -X PUT "$BASE/api/reservations/$RID62/cancel" -H "Authorization: Bearer $T2")
+  CODE62=$(echo "$C62" | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2)
+  ST62=$(sql "SELECT status FROM reservation WHERE id = $RID62;")
+  if [ "$CODE62" = "40907" ] && [ "$ST62" = "0" ]; then
+    ok "距开课 14 分钟：拒绝（40907）且预约状态仍为 0，未被误改"
+  else
+    bad "时间窗未生效：code=$CODE62 status=$ST62（期望 40907 / 0）"
+  fi
+else
+  bad "user2 预约失败：$R62"
+fi
+
+# 6.3 配额：6.1 已用 1 次，再成功取消 2 次后，第 4 次必须被拒
+cancel_once() {   # 参数：座位 日期 时段 token；输出业务码
+  local r id
+  r=$(curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $4" \
+      -H 'Content-Type: application/json' \
+      -d "{\"seatId\":$1,\"reserveDate\":\"$2\",\"slotCode\":\"$3\"}")
+  id=$(echo "$r" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  [ -z "$id" ] && { echo "RESERVE_FAIL"; return; }
+  curl -s -X PUT "$BASE/api/reservations/$id/cancel" -H "Authorization: Bearer $4" \
+    | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2
+}
+# 用后天的时段：user2 在「明天下午」已有一条第 4 组递补来的预约，
+# 「同一用户同一时段只能占一条」会挡住预约，导致后续断言全部失真
+C63A=$(cancel_once 6 "$DATE2" MORNING "$T2")
+C63B=$(cancel_once 7 "$DATE2" AFTERNOON "$T2")
+if [ "$C63A" = "0" ] && [ "$C63B" = "0" ]; then
+  ok "第 2、3 次取消均成功，本月已用满 3 次"
+else
+  bad "第 2/3 次取消异常：$C63A / $C63B"
+fi
+C63C=$(cancel_once 8 "$DATE3" MORNING "$T2")
+[ "$C63C" = "40906" ] && ok "第 4 次取消被配额拦下（40906）" \
+                      || bad "配额未生效：第 4 次返回 code=$C63C（期望 40906）"
+
+# 6.4 已签到的预约不受时间窗限制：签到意味着时段已开始，若一并拦截等于隐性删功能
+TDEMO=$(access_of "$(login demo)")
+R64=$(curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $TDEMO" \
+      -H 'Content-Type: application/json' \
+      -d "{\"seatId\":9,\"reserveDate\":\"$DATE\",\"slotCode\":\"MORNING\"}")
+RID64=$(echo "$R64" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+if [ -n "$RID64" ]; then
+  curl -s -X PUT "$BASE/api/reservations/$RID64/checkin" -H "Authorization: Bearer $TDEMO" > /dev/null
+  # 把开课时间推到 1 分钟前：若时间窗对已签到也生效，这次必然被拒
+  sql "UPDATE reservation SET slot_start = DATE_SUB(NOW(), INTERVAL 1 MINUTE) WHERE id = $RID64;" > /dev/null
+  C64=$(curl -s -X PUT "$BASE/api/reservations/$RID64/cancel" -H "Authorization: Bearer $TDEMO")
+  echo "$C64" | grep -q '"code":0' \
+    && ok "已签到的预约不受时间窗限制，可正常取消" \
+    || bad "已签到预约取消失败（时间窗误伤了已有能力）→ $C64"
+else
+  bad "demo 预约失败：$R64"
+fi
+
+# 6.5 已过期释放（status=3）的记录不计入配额
+# 直接造 3 条 status=3：若被计数，user5 这次取消就会撞上限
+sql "INSERT INTO reservation (user_id, seat_id, reserve_date, slot_code, slot_start, slot_end, checkin_deadline, status, source, active_flag, cancel_time) VALUES
+     (5,10,'$DATE2','MORNING','$DATE2 08:00:00','$DATE2 12:00:00','$DATE2 08:15:00',3,0,NULL,NULL),
+     (5,11,'$DATE2','AFTERNOON','$DATE2 13:00:00','$DATE2 17:00:00','$DATE2 13:15:00',3,0,NULL,NULL),
+     (5,12,'$DATE2','EVENING','$DATE2 18:00:00','$DATE2 22:00:00','$DATE2 18:15:00',3,0,NULL,NULL);" > /dev/null
+T5B=$(access_of "$(login user5)")
+C65=$(cancel_once 11 "$DATE2" AFTERNOON "$T5B")
+[ "$C65" = "0" ] && ok "status=3 的超时释放记录不计入取消配额" \
+                 || bad "配额口径错误：user5 首次取消返回 code=$C65（期望 0）"
 
 # ---------------------------------------------------------------
 echo ""

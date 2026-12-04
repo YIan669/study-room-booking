@@ -26,6 +26,8 @@ public enum ErrorCode {
     RESERVATION_NOT_FOUND(40402, "预约记录不存在", 404),
     RESERVATION_STATE_ERROR(40902, "当前预约状态不允许该操作", 409),
     SLOT_CONFLICT(40905, "你在该时段已有一个座位，请先取消原预约", 409),
+    CANCEL_QUOTA_EXCEEDED(40906, "本月取消次数已达上限", 409),
+    CANCEL_WINDOW_CLOSED(40907, "已进入开课前不可取消时段", 409),
     DATE_ILLEGAL(40001, "预约日期不合法", 400),
 
     // ---------- 候补 ----------

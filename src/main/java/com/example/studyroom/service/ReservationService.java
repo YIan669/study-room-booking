@@ -10,6 +10,7 @@ import com.example.studyroom.entity.Seat;
 import com.example.studyroom.event.SeatReleasedEvent;
 import com.example.studyroom.mapper.ReservationMapper;
 import com.example.studyroom.mapper.SeatMapper;
+import com.example.studyroom.mapper.UserMapper;
 import com.example.studyroom.vo.ReservationView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -35,23 +37,34 @@ import java.util.stream.Collectors;
 public class ReservationService {
 
     private static final Logger log = LoggerFactory.getLogger(ReservationService.class);
+    /** 配额按业务时区统计，避免服务器时区不同导致月初边界漂移 */
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ReservationMapper reservationMapper;
     private final SeatMapper seatMapper;
+    private final UserMapper userMapper;
     private final DelayQueueService delayQueueService;
     private final ApplicationEventPublisher eventPublisher;
-    private final int checkinGraceMinutes; // 签到宽限分钟数
+    private final int checkinGraceMinutes;  // 签到宽限分钟数
+    private final int cancelLimitPerMonth;  // 每个用户自然月内最多取消次数
+    private final int cancelWindowMinutes;  // 距时段开始不足该分钟数时禁止取消
 
     public ReservationService(ReservationMapper reservationMapper,
                               SeatMapper seatMapper,
+                              UserMapper userMapper,
                               DelayQueueService delayQueueService,
                               ApplicationEventPublisher eventPublisher,
-                              @Value("${app.booking.checkin-grace-minutes:15}") int checkinGraceMinutes) {
+                              @Value("${app.booking.checkin-grace-minutes:15}") int checkinGraceMinutes,
+                              @Value("${app.booking.cancel-limit-per-month:3}") int cancelLimitPerMonth,
+                              @Value("${app.booking.cancel-window-minutes:15}") int cancelWindowMinutes) {
         this.reservationMapper = reservationMapper;
         this.seatMapper = seatMapper;
+        this.userMapper = userMapper;
         this.delayQueueService = delayQueueService;
         this.eventPublisher = eventPublisher;
         this.checkinGraceMinutes = checkinGraceMinutes;
+        this.cancelLimitPerMonth = cancelLimitPerMonth;
+        this.cancelWindowMinutes = cancelWindowMinutes;
     }
 
     /**
@@ -102,16 +115,50 @@ public class ReservationService {
 
     /**
      * 取消预约：CAS 更新，成功后发布座位释放事件
+     *
+     * 校验顺序有讲究：锁用户行 -> 取预约 -> 时间窗 -> 配额 -> CAS
+     * 后半段两项校验都依赖预约本体，所以必须在锁之后读，不能为了"省一次查询"提前读。
      */
     @Transactional(rollbackFor = Exception.class)
     public void cancel(Long userId, Long reservationId) {
-        int rows = reservationMapper.casCancel(reservationId, userId);
-        if (rows != 1) {
-            // 影响行数为 0 时区分「不存在」与「状态不允许」
-            Reservation exist = reservationMapper.selectById(reservationId);
-            if (exist == null || !exist.getUserId().equals(userId)) {
-                throw new BizException(ErrorCode.RESERVATION_NOT_FOUND);
+        // ① 本事务第一条 SQL：锁用户行。锁定读是当前读、不建立快照，
+        //    后续 COUNT 才能读到其他事务刚提交的取消，避免两个请求都放行
+        userMapper.lockById(userId);
+
+        // ② 取预约本体。必须在锁之后：若在 FOR UPDATE 之前出现一致性读，
+        //    快照会提前建立，后面的 COUNT 就会读到旧数据，配额被突破
+        Reservation target = reservationMapper.selectById(reservationId);
+        if (target == null || !target.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.RESERVATION_NOT_FOUND);
+        }
+        if (target.getStatus() != 0 && target.getStatus() != 1) {
+            throw new BizException(ErrorCode.RESERVATION_STATE_ERROR, "该预约已取消或已过期");
+        }
+
+        // ③ 时间窗：只约束「尚未签到」的预约
+        //    已签到意味着时段已开始，此刻距开课必然不足 N 分钟，
+        //    若一并拦截会把「签到后退座」这个已有能力隐性废掉
+        //    边界：恰好等于 N 分钟时拒绝（now 不早于截止点即拒绝）
+        if (target.getStatus() == 0) {
+            LocalDateTime cancelDeadline = target.getSlotStart().minusMinutes(cancelWindowMinutes);
+            if (!LocalDateTime.now(ZONE).isBefore(cancelDeadline)) {
+                throw new BizException(ErrorCode.CANCEL_WINDOW_CLOSED,
+                        "距开课不足 " + cancelWindowMinutes + " 分钟，无法取消");
             }
+        }
+
+        // ④ 自然月配额：每月 1 日 0 点清零，口径为「取消动作发生的月份」
+        LocalDateTime monthStart = LocalDate.now(ZONE).withDayOfMonth(1).atStartOfDay();
+        int used = reservationMapper.countCancelled(userId, monthStart, monthStart.plusMonths(1));
+        if (used >= cancelLimitPerMonth) {
+            throw new BizException(ErrorCode.CANCEL_QUOTA_EXCEEDED,
+                    "本月最多取消 " + cancelLimitPerMonth + " 次，已用 " + used + " 次");
+        }
+
+        // ⑤ CAS 取消，成功后写入 cancel_time；配额从明细派生，不单独存计数
+        int rows = reservationMapper.casCancel(reservationId, userId, LocalDateTime.now(ZONE));
+        if (rows != 1) {
+            // 前面已校验状态，走到这里说明并发下状态刚被别的事务改掉
             throw new BizException(ErrorCode.RESERVATION_STATE_ERROR, "该预约已取消或已过期");
         }
         delayQueueService.remove(reservationId); // 立即出队，避免无谓的到期处理

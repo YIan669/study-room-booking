@@ -62,6 +62,8 @@ app:
 
   booking:
     checkin-grace-minutes: 15   # 时段开始后 15 分钟未签到即释放
+    cancel-limit-per-month: 3   # 每个用户自然月内最多取消次数（只计成功取消的预约）
+    cancel-window-minutes: 15   # 距时段开始不足该分钟数时禁止取消（已签到的预约不受限）
 
   delay-queue:
     checkin-key: delay:checkin:unchecked   # 未签到释放延迟队列（ZSet）
