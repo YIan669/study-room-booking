@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =====================================================================
-# 冒烟测试：一次跑完 登录 / 静默续签 / 并发占座 / 候补递补 / 超时释放 / 取消新规 / 候补唯一键
+# 冒烟测试：登录 / 续签 / 并发占座 / 候补递补 / 超时释放 / 取消新规 / 候补唯一键 / 登录防爆破
 # 用法：bash scripts/smoke-test.sh [预约日期，默认明天]
 # =====================================================================
 set -u
@@ -93,6 +93,14 @@ reset_data() {
   # 残留的到期成员会让定时任务反复处理已经不存在的预约 id：
   # 虽然 CAS 挡得住不会出错，但日志会变脏，更糟的是会掩盖「CAS 真的失效」这种真问题
   "$REDIS_CLI" DEL "$QUEUE_KEY" > /dev/null
+
+  # 登录防爆破的计数与锁也必须清：上一轮跑完 user1 是被锁住的，
+  # 不清的话本轮第 4 组刚登录就 40104，后面全线崩
+  local login_keys
+  login_keys=$("$REDIS_CLI" --scan --pattern "auth:login:*" 2>/dev/null | tr -d '\r')
+  for k in $login_keys; do
+    "$REDIS_CLI" DEL "$k" > /dev/null
+  done
 
   echo "  [ OK ] reservation / waitlist 已清空，延迟队列已重置"
 }
@@ -425,6 +433,80 @@ if [ "$DUP_OK" = "1" ] && [ "$DUP_DB" = "1" ]; then
   ok "并发重复排队：接口只成功 1 次，库里只有 1 条在队记录"
 else
   bad "并发重复排队异常：接口成功次数=$DUP_OK 库内在队条数=$DUP_DB（期望 1 / 1）"
+fi
+
+# ---------------------------------------------------------------
+title "8. 登录防爆破：滑动窗口 5 次失败锁 15 分钟"
+# 只取业务码：成功为 0，密码错 40103，锁定 40104
+login_raw() {
+  curl -s -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
+       -d "{\"username\":\"$1\",\"password\":\"$2\"}" \
+    | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2
+}
+
+# 8.1 连错 5 次，5 次都应是「用户名或密码错误」，不是锁定
+C81=""
+for i in 1 2 3 4 5; do
+  C81="$C81 $(login_raw user1 wrong-password)"
+done
+N81=$(echo "$C81" | tr ' ' '\n' | grep -c '^40103$')
+[ "$N81" = "5" ] && ok "连续 5 次密码错误均返回 40103（第 5 次触发锁定但不提前暴露）" \
+                  || bad "前 5 次失败返回异常：$C81"
+
+# 8.2 第 6 次即使密码正确也必须被锁拦住
+#     顺序反了的话（先验密码后看锁），这里会返回 0 —— 那锁就形同虚设
+C82=$(login_raw user1 123456)
+[ "$C82" = "40104" ] && ok "锁定期间正确密码也登不进去（40104），说明锁在 BCrypt 之前" \
+                     || bad "锁定未生效：正确密码返回 code=$C82（期望 40104）"
+
+# 8.3 锁的 TTL 必须是 15 分钟
+TTL83=$("$REDIS_CLI" TTL "auth:login:lock:user1" 2>/dev/null | tr -d '\r')
+if [ "$TTL83" -gt 890 ] 2>/dev/null && [ "$TTL83" -le 900 ] 2>/dev/null; then
+  ok "锁定时长正确：lock key 剩余 ${TTL83}s（15 分钟）"
+else
+  bad "锁定时长异常：TTL=${TTL83}s（期望 890~900）"
+fi
+
+# 8.4 手动解锁后应当立刻能登（TTL 到期走的是同一路径）
+"$REDIS_CLI" DEL "auth:login:lock:user1" > /dev/null
+C84=$(login_raw user1 123456)
+[ "$C84" = "0" ] && ok "解锁后正确密码登录成功" || bad "解锁后仍登录失败：code=$C84"
+
+# 8.5 成功必须清零：错 2 次 → 登录成功 → 再错 4 次，第 4 次仍不该锁
+#     没清零的话累计已是 6 次，第 3 次就会 40104
+login_raw user1 wrong-password > /dev/null
+login_raw user1 wrong-password > /dev/null
+OK85=$(login_raw user1 123456)
+C85=""
+for i in 1 2 3 4; do C85=$(login_raw user1 wrong-password); done
+if [ "$OK85" = "0" ] && [ "$C85" = "40103" ]; then
+  ok "登录成功清零计数：中途成功一次后，再错 4 次仍未触发锁定"
+else
+  bad "成功未清零：登录返回 $OK85，再错 4 次返回 $C85（期望 0 / 40103）"
+fi
+
+# 8.6 不存在的用户名同样计数、同样锁定
+#     否则「是否被锁」就成了账号是否存在的探测器
+for i in 1 2 3 4 5; do login_raw ghost_user wrong-password > /dev/null; done
+C86=$(login_raw ghost_user wrong-password)
+[ "$C86" = "40104" ] && ok "不存在的用户名也照样锁定（40104），无法据此判断账号是否存在" \
+                     || bad "幽灵账号未锁定：code=$C86（期望 40104）"
+
+# 8.7 必须是滑动窗口，不是累计计数
+#     做法：错 3 次，把这 3 条记录的 score 改到 20 分钟前（滑出窗口），再错 2 次
+#     若实现是 INCR 累计，此刻正好 5 次会被锁；滑动窗口则只看得到 2 次
+for i in 1 2 3; do login_raw user5 wrong-password > /dev/null; done
+K87="auth:login:fail:user5"
+OLD87=$(( $(date +%s) * 1000 - 1200000 ))
+for m in $("$REDIS_CLI" ZRANGE "$K87" 0 -1 2>/dev/null | tr -d '\r'); do
+  "$REDIS_CLI" ZADD "$K87" "$OLD87" "$m" > /dev/null
+done
+C87A=$(login_raw user5 wrong-password)
+C87B=$(login_raw user5 wrong-password)
+if [ "$C87A" = "40103" ] && [ "$C87B" = "40103" ]; then
+  ok "滑动窗口生效：窗口外的失败被剔除，累计 5 次也不会误锁"
+else
+  bad "窗口未滑动（像固定计数）：$C87A / $C87B（期望 40103 / 40103）"
 fi
 
 # ---------------------------------------------------------------

@@ -10,6 +10,7 @@ import com.example.studyroom.entity.User;
 import com.example.studyroom.mapper.UserMapper;
 import com.example.studyroom.security.JwtProperties;
 import com.example.studyroom.security.JwtService;
+import com.example.studyroom.security.LoginGuard;
 import com.example.studyroom.vo.TokenPairVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
@@ -37,19 +38,22 @@ public class AuthService {
     private final JwtProperties jwtProperties;
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
+    private final LoginGuard loginGuard;
 
     public AuthService(UserMapper userMapper,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
                        JwtProperties jwtProperties,
                        StringRedisTemplate redis,
-                       ObjectMapper objectMapper) {
+                       ObjectMapper objectMapper,
+                       LoginGuard loginGuard) {
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.jwtProperties = jwtProperties;
         this.redis = redis;
         this.objectMapper = objectMapper;
+        this.loginGuard = loginGuard;
     }
 
     /**
@@ -74,17 +78,28 @@ public class AuthService {
 
     /**
      * 登录：校验密码后签发双 token
+     * 防爆破顺序不能颠倒：先看锁，再验密码。
+     * 反过来写的话，锁定期间用户仍能触发 BCrypt 计算，锁就只挡住了结果、没挡住开销。
      */
     public TokenPairVO login(LoginRequest req) {
+        String username = req.getUsername();
+        // ① 仍在锁定中：直接拒绝，不查库、不做 BCrypt
+        loginGuard.assertNotLocked(username);
+
         User user = userMapper.selectOne(
-                Wrappers.<User>lambdaQuery().eq(User::getUsername, req.getUsername()));
+                Wrappers.<User>lambdaQuery().eq(User::getUsername, username));
         // 用户不存在与密码错误返回同一提示，避免账号枚举
+        // 两种失败都计入次数：否则攻击者可以靠「用户名是否存在」绕过计数
         if (user == null || !passwordEncoder.matches(req.getPassword(), user.getPassword())) {
+            loginGuard.recordFailure(username);
             throw new BizException(ErrorCode.LOGIN_FAILED);
         }
         if (user.getStatus() == null || user.getStatus() != 1) {
+            // 密码正确但账号被禁用：不记失败也不清零，保持原有计数不动
             throw new BizException(ErrorCode.USER_DISABLED);
         }
+        // ② 成功清零，下次从 0 开始计
+        loginGuard.recordSuccess(username);
         return issue(user.getId(), user.getUsername());
     }
 

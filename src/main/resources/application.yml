@@ -70,6 +70,11 @@ app:
     batch-size: 200                        # 每轮最多消费条数
     poll-interval-ms: 1000                 # 轮询间隔，决定释放延迟精度
 
+  auth:
+    login-max-failures: 5        # 滑动窗口内允许的最大失败次数，达到即锁定
+    login-window-minutes: 15     # 滑动窗口长度：只数最近 N 分钟内的失败
+    login-lock-minutes: 15       # 锁定持续时长，到期自动解锁且计数从 0 开始
+
 logging:
   level:
     com.example.studyroom: debug

@@ -12,6 +12,7 @@ public enum ErrorCode {
     TOKEN_INVALID(40101, "凭证无效", 401),
     REFRESH_EXPIRED(40102, "登录状态已失效，请重新登录", 401),
     LOGIN_FAILED(40103, "用户名或密码错误", 401),
+    LOGIN_LOCKED(40104, "登录失败次数过多，账号已锁定", 429),
     FORBIDDEN(40300, "无权访问", 403),
     NOT_FOUND(40400, "资源不存在", 404),
     INTERNAL_ERROR(50000, "服务器内部错误", 500),
