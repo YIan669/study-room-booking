@@ -81,6 +81,9 @@ CREATE TABLE `reservation`
 -- -------------------------------------------------------------
 -- 4. 候补表
 -- 座位被占满时用户排队，座位释放后按 create_time 先来先得递补。
+-- active_flag 必须参与唯一索引，理由同 reservation 表：
+--   1 表示在队中，NULL 表示已终结（递补成功/取消/递补失败），
+--   否则用户排过一次队之后永远无法再排同一座位同一时段。
 -- -------------------------------------------------------------
 DROP TABLE IF EXISTS `waitlist`;
 CREATE TABLE `waitlist`
@@ -91,11 +94,13 @@ CREATE TABLE `waitlist`
     `reserve_date` DATE            NOT NULL COMMENT '预约日期',
     `slot_code`    VARCHAR(16)     NOT NULL COMMENT '时段编码',
     `status`       TINYINT         NOT NULL DEFAULT 0 COMMENT '状态：0-排队中 1-已递补 2-已取消 3-递补失败',
+    `active_flag`  TINYINT                  DEFAULT 1 COMMENT '占用标记：1-在队中 NULL-已终结（参与唯一索引）',
     `fail_reason`  VARCHAR(128)             DEFAULT NULL COMMENT '递补失败原因',
     `create_time`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '排队时间，递补排序依据',
     `update_time`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_wait_seat_date_slot_user` (`seat_id`, `reserve_date`, `slot_code`, `user_id`) COMMENT '同一座位同时段禁止重复排队',
+    UNIQUE KEY `uk_wait_seat_date_slot_user_flag` (`seat_id`, `reserve_date`, `slot_code`, `user_id`, `active_flag`) COMMENT '同一座位同时段禁止重复排队（仅约束在队中的记录）',
+    UNIQUE KEY `uk_wait_user_date_slot_flag` (`user_id`, `reserve_date`, `slot_code`, `active_flag`) COMMENT '同一用户同一时段只能排一个队（仅约束在队中的记录）',
     KEY `idx_pick` (`seat_id`, `reserve_date`, `slot_code`, `status`, `create_time`) COMMENT '递补取队首的覆盖索引'
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT '候补队列表';

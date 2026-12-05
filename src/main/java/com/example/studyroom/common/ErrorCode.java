@@ -32,6 +32,7 @@ public enum ErrorCode {
 
     // ---------- 候补 ----------
     WAITLIST_DUPLICATE(40903, "你已在该座位的候补队列中", 409),
+    WAITLIST_SLOT_CONFLICT(40908, "你在该时段已排了一个座位，同一时段只能排一个队", 409),
     WAITLIST_NOT_FOUND(40403, "候补记录不存在", 404);
 
     private final int code;       // 业务码

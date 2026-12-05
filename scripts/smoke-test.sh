@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =====================================================================
-# 冒烟测试：一次跑完 登录 / 静默续签 / 并发占座 / 候补递补 / 超时释放
+# 冒烟测试：一次跑完 登录 / 静默续签 / 并发占座 / 候补递补 / 超时释放 / 取消新规 / 候补唯一键
 # 用法：bash scripts/smoke-test.sh [预约日期，默认明天]
 # =====================================================================
 set -u
@@ -351,6 +351,81 @@ T5B=$(access_of "$(login user5)")
 C65=$(cancel_once 11 "$DATE2" AFTERNOON "$T5B")
 [ "$C65" = "0" ] && ok "status=3 的超时释放记录不计入取消配额" \
                  || bad "配额口径错误：user5 首次取消返回 code=$C65（期望 0）"
+
+# ---------------------------------------------------------------
+title "7. 候补唯一键修复：可重复排队 / 一人一时段只能排一个队"
+# 前置夹具：user1 占 seat1、user4 占 seat2 的后天下午场（一人一时段只能占一个座位，所以要两个人）
+T1B=$(access_of "$(login user1)")
+T4B=$(access_of "$(login user4)")
+curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $T1B" -H 'Content-Type: application/json' \
+     -d "{\"seatId\":1,\"reserveDate\":\"$DATE3\",\"slotCode\":\"AFTERNOON\"}" > /dev/null
+curl -s -X POST "$BASE/api/reservations" -H "Authorization: Bearer $T4B" -H 'Content-Type: application/json' \
+     -d "{\"seatId\":2,\"reserveDate\":\"$DATE3\",\"slotCode\":\"AFTERNOON\"}" > /dev/null
+ok "夹具就绪：seat1 / seat2 后天下午场已被占用"
+
+T3C=$(access_of "$(login user3)")
+WL_BODY_1="{\"seatId\":1,\"reserveDate\":\"$DATE3\",\"slotCode\":\"AFTERNOON\"}"
+
+# 7.1 排队 → 退出 → 立刻重排同一座位同一时段
+#     旧版本这里必然失败：历史记录没有 active_flag，永久占住唯一键
+JOIN1=$(curl -s -X POST "$BASE/api/waitlist" -H "Authorization: Bearer $T3C" \
+        -H 'Content-Type: application/json' -d "$WL_BODY_1")
+WID7=$(echo "$JOIN1" | grep -o '"data":[0-9]*' | head -1 | cut -d: -f2)
+if [ -n "$WID7" ]; then
+  curl -s -X DELETE "$BASE/api/waitlist/$WID7" -H "Authorization: Bearer $T3C" > /dev/null
+  JOIN2=$(curl -s -X POST "$BASE/api/waitlist" -H "Authorization: Bearer $T3C" \
+          -H 'Content-Type: application/json' -d "$WL_BODY_1")
+  echo "$JOIN2" | grep -q '"code":0' \
+    && ok "退出候补后立刻重排同一座位同一时段：成功（旧版本必然 40903）" \
+    || bad "重排失败，唯一键仍被历史记录占住 → $JOIN2"
+else
+  bad "user3 首次排队就失败：$JOIN1"
+fi
+
+# 7.2 一人一时段只能排一个队：user3 已在 seat1 排队，再排 seat2 必须被拒
+JOIN3=$(curl -s -X POST "$BASE/api/waitlist" -H "Authorization: Bearer $T3C" \
+        -H 'Content-Type: application/json' \
+        -d "{\"seatId\":2,\"reserveDate\":\"$DATE3\",\"slotCode\":\"AFTERNOON\"}")
+CODE73=$(echo "$JOIN3" | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2)
+[ "$CODE73" = "40908" ] && ok "同一时段排第二个座位被拒（40908）" \
+                        || bad "跨座位重复排队未被拦住：code=$CODE73（期望 40908）"
+
+# 7.3 状态与占用标记必须成对：排队中 active_flag=1，已退出 active_flag=NULL
+TOT7=$(sql "SELECT COUNT(*) FROM waitlist w JOIN user u ON u.id = w.user_id
+            WHERE u.username = 'user3' AND w.seat_id = 1
+              AND w.reserve_date = '$DATE3' AND w.slot_code = 'AFTERNOON';")
+GOOD7=$(sql "SELECT COUNT(*) FROM waitlist w JOIN user u ON u.id = w.user_id
+             WHERE u.username = 'user3' AND w.seat_id = 1
+               AND w.reserve_date = '$DATE3' AND w.slot_code = 'AFTERNOON'
+               AND ((w.status = 2 AND w.active_flag IS NULL) OR (w.status = 0 AND w.active_flag = 1));")
+if [ "$TOT7" = "2" ] && [ "$GOOD7" = "2" ]; then
+  ok "历史记录与在队记录共存：2 条数据，退出那条 active_flag=NULL、在队那条=1"
+else
+  bad "记录数或 active_flag 不正确：total=$TOT7 good=$GOOD7（期望 2 / 2）"
+fi
+
+# 7.4 递补成功（status=1）同样要释放唯一键，否则该用户再也排不进这个座位
+PROM7=$(sql "SELECT IFNULL(w.active_flag, 'N') FROM waitlist w JOIN user u ON u.id = w.user_id
+             WHERE u.username = 'user2' AND w.status = 1 LIMIT 1;")
+[ "$PROM7" = "N" ] && ok "第 4 组递补成功的记录 active_flag 已置 NULL" \
+                   || bad "递补成功记录仍占用唯一键：active_flag=$PROM7"
+
+# 7.5 并发兜底：同一用户同时发两次排队请求，只能落库一条（靠唯一索引，不靠应用层判断）
+T5C=$(access_of "$(login user5)")
+for i in 1 2; do
+  ( curl -s -X POST "$BASE/api/waitlist" -H "Authorization: Bearer $T5C" \
+      -H 'Content-Type: application/json' -d "$WL_BODY_1" > "/tmp/wl7_$i.json" ) &
+done
+wait
+DUP_OK=$(grep -l '"code":0' /tmp/wl7_1.json /tmp/wl7_2.json 2>/dev/null | wc -l | tr -d ' ')
+DUP_DB=$(sql "SELECT COUNT(*) FROM waitlist w JOIN user u ON u.id = w.user_id
+              WHERE u.username = 'user5' AND w.seat_id = 1
+                AND w.reserve_date = '$DATE3' AND w.slot_code = 'AFTERNOON' AND w.active_flag = 1;")
+if [ "$DUP_OK" = "1" ] && [ "$DUP_DB" = "1" ]; then
+  ok "并发重复排队：接口只成功 1 次，库里只有 1 条在队记录"
+else
+  bad "并发重复排队异常：接口成功次数=$DUP_OK 库内在队条数=$DUP_DB（期望 1 / 1）"
+fi
 
 # ---------------------------------------------------------------
 echo ""

@@ -24,6 +24,12 @@ public class Waitlist {
     private LocalDate reserveDate; // 预约日期
     private String slotCode;       // 时段编码
     private Integer status;        // 状态
+    /**
+     * 占用标记：1-在队中，NULL-已终结（已递补/已取消/递补失败）
+     * 参与唯一索引 uk_wait_seat_date_slot_user_flag 与 uk_wait_user_date_slot_flag：
+     * 置 NULL 后同一组合可以再次排队（MySQL 唯一索引允许多个 NULL）
+     */
+    private Integer activeFlag;
     private String failReason;     // 递补失败原因
     private LocalDateTime createTime; // 排队时间，递补排序依据
     private LocalDateTime updateTime;

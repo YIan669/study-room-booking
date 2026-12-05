@@ -48,7 +48,10 @@ public class WaitlistService {
 
     /**
      * 加入候补队列
-     * 唯一索引 uk_wait_seat_date_slot_user 防止同一人重复排队
+     * 两个唯一索引各管一件事：
+     *   uk_wait_seat_date_slot_user_flag —— 同一座位同时段不能重复排队
+     *   uk_wait_user_date_slot_flag      —— 一人同一时段只能排一个座位
+     * 两者都带 active_flag，候补终结后自动失效，不会挡住下一次排队
      */
     @Transactional(rollbackFor = Exception.class)
     public Long join(Long userId, SlotRequest req) {
@@ -72,10 +75,16 @@ public class WaitlistService {
         w.setSeatId(seat.getId());
         w.setReserveDate(req.getReserveDate());
         w.setSlotCode(slot.name());
-        w.setStatus(0); // 排队中
+        w.setStatus(0);       // 排队中
+        w.setActiveFlag(1);   // 占用唯一键
         try {
             waitlistMapper.insert(w);
         } catch (DuplicateKeyException e) {
+            // 撞哪个唯一键，决定提示哪句话；拿不到索引名时按「同座位重复排队」兜底
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.contains("uk_wait_user_date_slot_flag")) {
+                throw new BizException(ErrorCode.WAITLIST_SLOT_CONFLICT);
+            }
             throw new BizException(ErrorCode.WAITLIST_DUPLICATE);
         }
         log.info("加入候补 userId={} seatId={} date={} slot={}", userId, seat.getId(),

@@ -35,15 +35,20 @@ public interface WaitlistMapper extends BaseMapper<Waitlist> {
     @Select("SELECT * FROM waitlist WHERE id = #{id} AND status = 0 FOR UPDATE SKIP LOCKED")
     Waitlist lockById(@Param("id") Long id);
 
-    /** CAS 标记已递补：影响行数 1 才代表本次抢到该候补名额 */
-    @Update("UPDATE waitlist SET status = 1 WHERE id = #{id} AND status = 0")
+    /**
+     * CAS 标记已递补：影响行数 1 才代表本次抢到该候补名额
+     * 同时把 active_flag 置 NULL 释放唯一键 —— 该用户将来还能再排同一座位同一时段
+     */
+    @Update("UPDATE waitlist SET status = 1, active_flag = NULL WHERE id = #{id} AND status = 0")
     int casPromote(@Param("id") Long id);
 
-    /** CAS 标记递补失败，附原因便于排查 */
-    @Update("UPDATE waitlist SET status = 3, fail_reason = #{reason} WHERE id = #{id} AND status = 0")
+    /** CAS 标记递补失败，附原因便于排查；同样释放唯一键 */
+    @Update("UPDATE waitlist SET status = 3, fail_reason = #{reason}, active_flag = NULL " +
+            "WHERE id = #{id} AND status = 0")
     int casFail(@Param("id") Long id, @Param("reason") String reason);
 
-    /** 用户主动退出候补 */
-    @Update("UPDATE waitlist SET status = 2 WHERE id = #{id} AND user_id = #{userId} AND status = 0")
+    /** 用户主动退出候补；退出即释放唯一键，可立即重新排队 */
+    @Update("UPDATE waitlist SET status = 2, active_flag = NULL " +
+            "WHERE id = #{id} AND user_id = #{userId} AND status = 0")
     int casCancel(@Param("id") Long id, @Param("userId") Long userId);
 }
