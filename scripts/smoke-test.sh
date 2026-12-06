@@ -18,6 +18,7 @@ REDIS_CLI="${REDIS_CLI:-/c/Program Files/Redis/redis-cli.exe}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-123456}"
 DB_NAME="${DB_NAME:-study_room}"
 QUEUE_KEY="delay:checkin:unchecked"
+WAITLIST_QUEUE_KEY="delay:waitlist:expire"
 
 ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); }
 bad()  { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
@@ -93,6 +94,8 @@ reset_data() {
   # 残留的到期成员会让定时任务反复处理已经不存在的预约 id：
   # 虽然 CAS 挡得住不会出错，但日志会变脏，更糟的是会掩盖「CAS 真的失效」这种真问题
   "$REDIS_CLI" DEL "$QUEUE_KEY" > /dev/null
+  # 候补超时队列同理：残留成员会让任务反复处理已经不存在的候补 id
+  "$REDIS_CLI" DEL "delay:waitlist:expire" > /dev/null
 
   # 登录防爆破的计数与锁也必须清：上一轮跑完 user1 是被锁住的，
   # 不清的话本轮第 4 组刚登录就 40104，后面全线崩
@@ -217,8 +220,10 @@ title "5. 超时未签到 → 延迟队列释放 → 递补给下一位"
 #
 # 必须挑尚未开始的时段：业务上已开始的时段不允许预约（否则会产生「入队即到期」的无效单）
 # 晚场 18:00 开始，18 点之后就没有可用时段了，改用明天上午场
+# 注意这里是 17 不是 18：排队要求「距开课 ≥30 分钟」，17:00 之后到晚场只剩不到 1 小时，
+# 17:30 起就会被候补有效期挡住
 HOUR=$(date +%H)
-if [ "$HOUR" -lt 18 ]; then
+if [ "$HOUR" -lt 17 ]; then
   EXP_DATE="$TODAY";  EXP_SLOT="EVENING"
 else
   EXP_DATE="$DATE";   EXP_SLOT="MORNING"
@@ -508,6 +513,60 @@ if [ "$C87A" = "40103" ] && [ "$C87B" = "40103" ]; then
 else
   bad "窗口未滑动（像固定计数）：$C87A / $C87B（期望 40103 / 40103）"
 fi
+
+# ---------------------------------------------------------------
+title "9. 候补超时自动放弃（距开课不足 30 分钟）"
+WQ="delay:waitlist:expire"
+
+# 9.1 已过有效期的时段不允许排队
+#     今天上午场的有效期截止 07:30，白天跑必然被拒；先造一条占用，否则会先报「座位空闲」
+sql "INSERT INTO reservation (user_id, seat_id, reserve_date, slot_code, slot_start, slot_end, checkin_deadline, status, source, active_flag)
+     VALUES (2, 1, '$TODAY', 'MORNING', '$TODAY 08:00:00', '$TODAY 12:00:00', '$TODAY 08:15:00', 0, 0, 1);" > /dev/null
+T3D=$(access_of "$(login user3)")
+WL91=$(curl -s -X POST "$BASE/api/waitlist" -H "Authorization: Bearer $T3D" \
+       -H 'Content-Type: application/json' \
+       -d "{\"seatId\":1,\"reserveDate\":\"$TODAY\",\"slotCode\":\"MORNING\"}")
+CODE91=$(echo "$WL91" | grep -o '"code":[0-9]*' | head -1 | cut -d: -f2)
+[ "$CODE91" = "40000" ] && ok "已过有效期的时段禁止排队（40000）" \
+                        || bad "过期时段仍允许排队：code=$CODE91 → $WL91"
+
+# 9.2 过期排队记录被延迟队列置为「超时放弃」
+#     直接造一条 status=0 的过期记录（join 已挡住这种数据，这里模拟历史残留/异常数据）
+sql "INSERT INTO waitlist (user_id, seat_id, reserve_date, slot_code, status, active_flag)
+     VALUES (6, 6, '$TODAY', 'MORNING', 0, 1);" > /dev/null
+WID92=$(sql "SELECT id FROM waitlist WHERE user_id = 6 AND seat_id = 6
+             AND reserve_date = '$TODAY' AND slot_code = 'MORNING' ORDER BY id DESC LIMIT 1;")
+NOW92=$(( $(date +%s) * 1000 ))
+"$REDIS_CLI" ZADD "$WQ" "$NOW92" "$WID92" > /dev/null
+sleep 2
+ST92=$(sql "SELECT CONCAT(status, '/', IFNULL(active_flag, 'N')) FROM waitlist WHERE id = $WID92;")
+if [ "$ST92" = "4/N" ]; then
+  ok "到期的排队记录被置为 status=4 且 active_flag=NULL（唯一键已释放）"
+else
+  bad "超时放弃未生效：status/active_flag=$ST92（期望 4/N）"
+fi
+
+# 9.3 未到期的排队不能被误杀：user3 在第 7 组排的是后天下午场
+ST93=$(sql "SELECT w.status FROM waitlist w JOIN user u ON u.id = w.user_id
+            WHERE u.username = 'user3' AND w.seat_id = 1
+              AND w.reserve_date = '$DATE3' AND w.slot_code = 'AFTERNOON' AND w.status = 0 LIMIT 1;")
+[ "$ST93" = "0" ] && ok "未来时段的排队仍是排队中，没有被兜底扫描误清" \
+                  || bad "未到期记录被误处理：status=$ST93（期望 0）"
+
+# 9.4 排队时确实投递了过期任务（事务提交后入队）
+WID94=$(sql "SELECT w.id FROM waitlist w JOIN user u ON u.id = w.user_id
+             WHERE u.username = 'user3' AND w.seat_id = 1
+               AND w.reserve_date = '$DATE3' AND w.slot_code = 'AFTERNOON' AND w.status = 0 LIMIT 1;")
+SC94=$("$REDIS_CLI" ZSCORE "$WQ" "$WID94" 2>/dev/null | tr -d '\r')
+[ -n "$SC94" ] && ok "排队记录已写入候补延迟队列（waitId=$WID94）" \
+               || bad "排队未投递过期任务：waitId=$WID94 在 $WQ 中查不到"
+
+# 9.5 递补成功后必须出队，否则到期时会对着一条已经是预约的记录白跑
+WID95=$(sql "SELECT w.id FROM waitlist w JOIN user u ON u.id = w.user_id
+             WHERE u.username = 'user2' AND w.status = 1 LIMIT 1;")
+SC95=$("$REDIS_CLI" ZSCORE "$WQ" "$WID95" 2>/dev/null | tr -d '\r')
+[ -z "$SC95" ] && ok "递补成功（status=1）后已从候补延迟队列移除" \
+               || bad "递补成功的记录仍留在延迟队列：waitId=$WID95"
 
 # ---------------------------------------------------------------
 echo ""

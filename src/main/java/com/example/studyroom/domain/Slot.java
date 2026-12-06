@@ -1,5 +1,7 @@
 package com.example.studyroom.domain;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 /**
@@ -29,13 +31,21 @@ public enum Slot {
     }
 
     /** 编码转枚举，非法编码直接抛参数错误 */
-    public static Slot of(String code) {
-        for (Slot s : values()) {
+    public static Slot of(String code) {        for (Slot s : values()) {
             if (s.name().equalsIgnoreCase(code)) {
                 return s;
             }
         }
         throw new com.example.studyroom.common.BizException(
                 com.example.studyroom.common.ErrorCode.PARAM_ERROR, "时段编码非法：" + code);
+    }
+
+    /**
+     * 该时段在指定日期的开始时刻
+     * 候补有效期（提前 N 分钟放弃）、递补校验都要按这个时间算，
+     * 集中在这里算，避免各处各写一遍 "LocalDateTime.of(date, slot.getStart())"
+     */
+    public static LocalDateTime startAt(LocalDate date, String code) {
+        return LocalDateTime.of(date, of(code).getStart());
     }
 }

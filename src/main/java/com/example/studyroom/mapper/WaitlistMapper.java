@@ -51,4 +51,21 @@ public interface WaitlistMapper extends BaseMapper<Waitlist> {
     @Update("UPDATE waitlist SET status = 2, active_flag = NULL " +
             "WHERE id = #{id} AND user_id = #{userId} AND status = 0")
     int casCancel(@Param("id") Long id, @Param("userId") Long userId);
+
+    /**
+     * CAS 标记候补超时放弃
+     * 只对 status=0 生效：如果同一时刻递补或退出抢先改了状态，这里影响行数为 0，
+     * 由对方的结果说了算 —— 三方竞争靠这一条 WHERE 分出胜负，不需要额外加锁
+     */
+    @Update("UPDATE waitlist SET status = 4, fail_reason = #{reason}, active_flag = NULL " +
+            "WHERE id = #{id} AND status = 0")
+    int casExpire(@Param("id") Long id, @Param("reason") String reason);
+
+    /**
+     * 兜底扫描：取出所有仍在排队的候补
+     * 不在这里按时间过滤 —— 时段开始时间在 Slot 枚举里，SQL 里再写一份必然与代码脱节；
+     * 排队中的记录天然只有个位数到几十条，全量取出后在 Java 里判断更可靠
+     */
+    @Select("SELECT * FROM waitlist WHERE status = 0 ORDER BY id ASC LIMIT #{limit}")
+    List<Waitlist> selectQueuing(@Param("limit") int limit);
 }

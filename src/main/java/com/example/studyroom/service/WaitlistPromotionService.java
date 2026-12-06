@@ -3,6 +3,7 @@ package com.example.studyroom.service;
 import com.example.studyroom.common.BizException;
 import com.example.studyroom.common.ErrorCode;
 import com.example.studyroom.domain.Slot;
+import com.example.studyroom.domain.WaitlistRules;
 import com.example.studyroom.entity.Reservation;
 import com.example.studyroom.entity.Seat;
 import com.example.studyroom.entity.Waitlist;
@@ -34,17 +35,20 @@ public class WaitlistPromotionService {
     private final SeatMapper seatMapper;
     private final DelayQueueService delayQueueService;
     private final int checkinGraceMinutes;
+    private final int expireBeforeMinutes; // 开课前多少分钟候补失效，与排队入口同一份配置
 
     public WaitlistPromotionService(WaitlistMapper waitlistMapper,
                                     ReservationMapper reservationMapper,
                                     SeatMapper seatMapper,
                                     DelayQueueService delayQueueService,
-                                    @Value("${app.booking.checkin-grace-minutes:15}") int checkinGraceMinutes) {
+                                    @Value("${app.booking.checkin-grace-minutes:15}") int checkinGraceMinutes,
+                                    @Value("${app.waitlist.expire-before-slot-minutes:30}") int expireBeforeMinutes) {
         this.waitlistMapper = waitlistMapper;
         this.reservationMapper = reservationMapper;
         this.seatMapper = seatMapper;
         this.delayQueueService = delayQueueService;
         this.checkinGraceMinutes = checkinGraceMinutes;
+        this.expireBeforeMinutes = expireBeforeMinutes;
     }
 
     /**
@@ -59,6 +63,16 @@ public class WaitlistPromotionService {
         if (w == null) {
             return false; // 已被其他线程处理
         }
+        // 复核候补是否已过期：超时任务可能还没跑到，或 Redis 丢过数据
+        // 不拦的话会生成一条 checkin_deadline 已过去的预约，延迟队列下一秒把它判释放，
+        // 释放又触发下一位递补 —— 整条队列连环空转，一条也递补不成
+        LocalDateTime expireAt = WaitlistRules.expireAt(
+                w.getReserveDate(), w.getSlotCode(), expireBeforeMinutes);
+        if (LocalDateTime.now().isAfter(expireAt)) {
+            waitlistMapper.casExpire(waitId, WaitlistRules.expireReason(expireBeforeMinutes));
+            log.info("候补已过有效期，递补终止 waitId={} expireAt={}", waitId, expireAt);
+            return false;
+        }
         // CAS 抢占：影响行数为 1 才算拿下这条候补
         if (waitlistMapper.casPromote(waitId) != 1) {
             return false;
@@ -69,7 +83,7 @@ public class WaitlistPromotionService {
         }
 
         Slot slot = Slot.of(w.getSlotCode());
-        LocalDateTime slotStart = LocalDateTime.of(w.getReserveDate(), slot.getStart());
+        LocalDateTime slotStart = Slot.startAt(w.getReserveDate(), w.getSlotCode());
         LocalDateTime slotEnd = LocalDateTime.of(w.getReserveDate(), slot.getEnd());
         LocalDateTime deadline = slotStart.plusMinutes(checkinGraceMinutes);
 
@@ -93,6 +107,8 @@ public class WaitlistPromotionService {
         }
 
         delayQueueService.addAfterCommit(r.getId(), deadline);
+        // 这条候补已经成为预约，超时任务不该再处理它
+        delayQueueService.removeWaitlistAfterCommit(waitId);
         log.info("候补递补成功 waitId={} userId={} seatId={} date={} slot={}",
                 waitId, w.getUserId(), w.getSeatId(), w.getReserveDate(), w.getSlotCode());
         return true;
@@ -106,5 +122,7 @@ public class WaitlistPromotionService {
     public void markFailed(Long waitId, String reason) {
         String r = reason == null ? "未知原因" : reason.substring(0, Math.min(reason.length(), 120));
         waitlistMapper.casFail(waitId, r);
+        // 已是终态，超时任务不必再跑
+        delayQueueService.removeWaitlistAfterCommit(waitId);
     }
 }

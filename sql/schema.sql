@@ -93,7 +93,7 @@ CREATE TABLE `waitlist`
     `seat_id`      BIGINT UNSIGNED NOT NULL COMMENT '座位',
     `reserve_date` DATE            NOT NULL COMMENT '预约日期',
     `slot_code`    VARCHAR(16)     NOT NULL COMMENT '时段编码',
-    `status`       TINYINT         NOT NULL DEFAULT 0 COMMENT '状态：0-排队中 1-已递补 2-已取消 3-递补失败',
+    `status`       TINYINT         NOT NULL DEFAULT 0 COMMENT '状态：0-排队中 1-已递补 2-已取消 3-递补失败 4-超时放弃',
     `active_flag`  TINYINT                  DEFAULT 1 COMMENT '占用标记：1-在队中 NULL-已终结（参与唯一索引）',
     `fail_reason`  VARCHAR(128)             DEFAULT NULL COMMENT '递补失败原因',
     `create_time`  DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '排队时间，递补排序依据',

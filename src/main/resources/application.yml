@@ -67,8 +67,13 @@ app:
 
   delay-queue:
     checkin-key: delay:checkin:unchecked   # 未签到释放延迟队列（ZSet）
+    waitlist-key: delay:waitlist:expire    # 候补超时放弃延迟队列（ZSet）
     batch-size: 200                        # 每轮最多消费条数
     poll-interval-ms: 1000                 # 轮询间隔，决定释放延迟精度
+
+  waitlist:
+    expire-before-slot-minutes: 30   # 候补有效期：距时段开始不足 N 分钟仍未轮到，自动放弃
+                                     # 同时作为「能否排队」的下限，两处必须一致，否则会出现排进去立刻过期
 
   auth:
     login-max-failures: 5        # 滑动窗口内允许的最大失败次数，达到即锁定
