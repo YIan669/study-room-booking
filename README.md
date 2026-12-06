@@ -169,7 +169,9 @@ mvn test
 
 共 8 个用例：1 个并发抢座集成测试（3 轮 × 6 线程，每轮断言 1 成功 / 5 个 `40901`）+ 7 个自然语言解析单元测试。
 
-集成测试默认用 Testcontainers 启动真实 MySQL 8 / Redis 7。如果本机 Docker 版本过新导致 Testcontainers 无法识别，可手动启动容器后用 `IT_EXTERNAL=true` 运行：
+集成测试默认用 Testcontainers 启动真实 MySQL 8 / Redis 7。**本机没有 Docker 时，集成测试自动跳过、构建仍然成功**（7 个单元测试照常执行），不会因为容器起不来把整个 `mvn package` 判成失败。
+
+若 Docker 版本过新导致 Testcontainers 无法识别，可手动启动容器后用 `IT_EXTERNAL=true` 运行：
 
 ```bash
 docker run -d --name srb-mysql-it -e MYSQL_ROOT_PASSWORD=study \

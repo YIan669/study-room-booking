@@ -1,6 +1,7 @@
 package com.example.studyroom;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.connection.RedisConnection;
@@ -18,9 +19,13 @@ import org.testcontainers.utility.DockerImageName;
  * 默认用 Testcontainers 启动真实的 MySQL 8 与 Redis；H2 无法复现 MySQL 的唯一索引与锁语义。
  * 若本机 Testcontainers 与 Docker 版本不兼容，可设置 IT_EXTERNAL=true，
  * 直接连接手动启动的 MySQL(13306) 与 Redis(16379)。
+ *
+ * 没有 Docker 且未设置 IT_EXTERNAL 时，本类整体跳过（构建仍然是成功的），
+ * 而不是因为容器起不来把整个 mvn package 判成失败。
  */
 @SpringBootTest
 @ActiveProfiles("test")
+@EnabledIf("com.example.studyroom.DockerSupport#isTestEnvironmentReady")
 public abstract class IntegrationTestBase {
 
     private static final boolean EXTERNAL = "true".equalsIgnoreCase(System.getenv("IT_EXTERNAL"));
@@ -33,7 +38,8 @@ public abstract class IntegrationTestBase {
     protected static GenericContainer<?> REDIS;
 
     static {
-        if (!EXTERNAL) {
+        // 再判一次 Docker：@EnabledIf 已挡掉不可用的场景，这里做防御，避免任何路径下裸起容器
+        if (!EXTERNAL && DockerSupport.isAvailable()) {
             MYSQL = new MySQLContainer<>(DockerImageName.parse("mysql:8.0"))
                     .withDatabaseName("study_room")
                     .withUsername("study")
