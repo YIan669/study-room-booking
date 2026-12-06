@@ -80,6 +80,15 @@ app:
     login-window-minutes: 15     # 滑动窗口长度：只数最近 N 分钟内的失败
     login-lock-minutes: 15       # 锁定持续时长，到期自动解锁且计数从 0 开始
 
+  # 自然语言查座位（OpenAI 兼容接口）
+  # 默认关闭：不配置密钥时走本地关键词解析，项目启动不依赖外部服务
+  llm:
+    enabled: ${LLM_ENABLED:false}
+    base-url: ${LLM_BASE_URL:https://api.openai.com}
+    api-key: ${LLM_API_KEY:}
+    model: ${LLM_MODEL:gpt-4o-mini}
+    timeout-ms: 2000             # 连接与读取超时，超时后立即降级
+
 logging:
   level:
     com.example.studyroom: debug

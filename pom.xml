@@ -27,6 +27,9 @@
         <mybatis-plus.version>3.5.9</mybatis-plus.version>
         <!-- JJWT 版本 -->
         <jjwt.version>0.12.6</jjwt.version>
+        <!-- Testcontainers 使用较新的 1.x；若本机 Docker 版本过新导致其无法识别，
+             可设置 IT_EXTERNAL=true 连接手动启动的 MySQL/Redis（见 IntegrationTestBase） -->
+        <testcontainers.version>1.21.3</testcontainers.version>
     </properties>
 
     <dependencies>
@@ -111,6 +114,18 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Testcontainers：用真实 MySQL/Redis 跑集成测试，避免 H2 与 MySQL 语义差异 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

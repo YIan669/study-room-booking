@@ -1,0 +1,16 @@
+# 集成测试专用配置
+# 数据源与 Redis 地址由 Testcontainers 在运行时动态注入，这里只声明测试期行为
+spring:
+  sql:
+    init:
+      mode: always
+      schema-locations: file:./sql/schema.sql
+
+# 测试日志保持干净，不再打印每条 SQL
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+logging:
+  level:
+    com.example.studyroom: info
