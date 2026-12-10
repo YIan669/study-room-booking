@@ -31,6 +31,22 @@
 
 > `mvn` 不在 PATH 里怎么办：可以直接用 IDE 运行 `StudyRoomApplication`（推荐新手），或把 Maven 的 `bin` 目录加入 PATH，再用完整路径调用 `mvn`。
 
+### Docker 一键启动（推荐演示）
+
+不想在本机装 MySQL / Redis，直接：
+
+```bash
+docker compose up --build
+```
+
+- 应用：http://127.0.0.1:8080
+- MySQL：`13306`，Redis：`16379`（避开本机默认端口）
+- 首次启动自动执行 `sql/schema.sql` 建表；数据在 `mysql-data` 卷里，`docker compose down -v` 可重置
+- 构建阶段使用阿里云 Maven 镜像，并通过 BuildKit 缓存 `/root/.m2`，改源码不会重复下载依赖
+- 默认关闭 LLM；需要时 `cp .env.example .env` 并填入 `LLM_API_KEY`，再重启
+
+> 不用 Docker 的本机开发方式继续看下面的三步启动。
+
 ### 三步启动
 
 ```bash
@@ -182,12 +198,19 @@ export IT_EXTERNAL=true
 mvn test
 ```
 
+### 持续集成
+
+`.github/workflows/ci.yml` 在每次 push / PR 时执行 `mvn verify`：MySQL 8 与 Redis 7 作为 service 容器，设置 `IT_EXTERNAL=true` 复用同一套 8 个测试，不依赖 Testcontainers 的 Docker 兼容性。
+
 ---
 
 ## 目录结构
 
 ```
 study-room-booking/
+├── docker-compose.yml          MySQL + Redis + 应用一键启动
+├── Dockerfile                  多阶段构建（Maven 构建 + JRE 运行）
+├── .github/workflows/ci.yml    GitHub Actions：mvn verify
 ├── sql/schema.sql              四张表 + 索引（并发控制的核心在这里）
 ├── sql/migration/              增量 DDL，已建好的库升级时执行这里，不要重跑 schema.sql
 ├── scripts/smoke-test.sh       端到端冒烟测试
