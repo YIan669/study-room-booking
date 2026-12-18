@@ -65,24 +65,19 @@ public class DataInitializer implements ApplicationRunner {
         log.info("初始化座位完成：2 个自习室共 12 个座位");
     }
 
-    /** 压测用账号：demo / user1..user5，密码取自 app.init.default-password */
-
+    /**
+     * 压测用账号：demo / admin / user1..user5
+     * createUser 内部已做 upsert 守卫（存在则跳过），所以每次启动都无脑调用也安全
+     */
     private void initUsers() {
-        Long count = userMapper.selectCount(null);
-        if (count != null && count > 0) {
-            return;
-        }
-        createUser("demo", "演示账号");
-
-
+        createUser("admin", "管理员", 1);     // 管理员，优先确保存在
+        createUser("demo", "演示账号", 0);
         for (int i = 1; i <= 5; i++) {
-            createUser("user" + i, "压测账号" + i);
+            createUser("user" + i, "压测账号" + i, 0);
         }
-        log.info("初始化测试账号完成，密码取配置项 app.init.default-password");
-
     }
 
-    private void createUser(String username, String nickname) {
+    private void createUser(String username, String nickname, int role) {
         User exist = userMapper.selectOne(
                 Wrappers.<User>lambdaQuery().eq(User::getUsername, username));
         if (exist != null) {
@@ -92,7 +87,7 @@ public class DataInitializer implements ApplicationRunner {
         u.setUsername(username);
         u.setPassword(passwordEncoder.encode(defaultPassword));
         u.setNickname(nickname);
-        u.setRole(0);
+        u.setRole(role);
         u.setStatus(1);
         userMapper.insert(u);
     }

@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>自习室座位预约系统</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .seat { transition: all .15s ease; }
+  .seat:hover:not(.occupied):not(.mine) { transform: scale(1.08); }
+  .seat.mine { box-shadow: 0 0 0 3px #3b82f6, 0 4px 12px rgba(59,130,246,.4); }
+  .toast { animation: slideIn .25s ease, fadeOut .3s ease 2.2s forwards; }
+  @keyframes slideIn { from { transform: translateY(-20px); opacity:0; } to { transform: translateY(0); opacity:1; } }
+  @keyframes fadeOut { to { opacity:0; transform: translateY(-10px); } }
+  .tab-active { border-bottom: 2px solid #3b82f6; color: #3b82f6; }
+  .room-card { background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%); }
+  /* 管理员面板 */
+  .admin-row:hover { background:#f8fafc; }
+  .admin-table { font-size:12px; }
+  .admin-table th { background:#f1f5f9; position:sticky; top:0; z-index:1; }
+</style>
+</head>
+<body class="bg-slate-50 min-h-screen">
+
+<div id="toastWrap" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2"></div>
+
+<!-- ==================== 登录/注册 ==================== -->
+<div id="authView" class="min-h-screen flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl shadow-xl w-full max-w-md p-8">
+    <h1 class="text-2xl font-bold text-center text-slate-800 mb-2">📚 自习室座位预约</h1>
+    <p class="text-center text-slate-500 text-sm mb-6">Spring Boot 3 + MySQL + Redis 项目</p>
+
+    <div class="flex border-b border-slate-200 mb-6">
+      <button onclick="switchTab('login')" id="tabLogin" class="flex-1 py-2 text-center text-sm font-medium tab-active">登录</button>
+      <button onclick="switchTab('register')" id="tabRegister" class="flex-1 py-2 text-center text-sm font-medium text-slate-500">注册</button>
+    </div>
+
+    <div id="loginForm">
+      <label class="text-xs text-slate-600 block mb-1">用户名</label>
+      <input id="loginUser" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:border-blue-500" placeholder="demo / admin" />
+      <label class="text-xs text-slate-600 block mb-1">密码</label>
+      <input id="loginPwd" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-blue-500" placeholder="123456" />
+      <button onclick="doLogin()" class="w-full bg-blue-600 text-white rounded-lg py-2.5 font-medium hover:bg-blue-700 active:bg-blue-800 transition">登录</button>
+      <p class="text-xs text-slate-400 text-center mt-3">
+        普通账号：demo / user1~user5<br/>
+        管理员：admin / 123456
+      </p>
+    </div>
+
+    <div id="registerForm" class="hidden">
+      <label class="text-xs text-slate-600 block mb-1">用户名（3-32 字符）</label>
+      <input id="regUser" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:border-blue-500" />
+      <label class="text-xs text-slate-600 block mb-1">昵称</label>
+      <input id="regNick" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-3 focus:outline-none focus:border-blue-500" />
+      <label class="text-xs text-slate-600 block mb-1">密码（8-50 字符，字母+数字）</label>
+      <input id="regPwd" type="password" class="w-full border border-slate-300 rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-blue-500" />
+      <button onclick="doRegister()" class="w-full bg-green-600 text-white rounded-lg py-2.5 font-medium hover:bg-green-700 active:bg-green-800 transition">注册</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 主界面 ==================== -->
+<div id="mainView" class="hidden">
+  <header class="bg-white border-b border-slate-200 shadow-sm sticky top-0 z-40">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex items-center gap-4">
+      <div class="text-lg font-bold text-slate-800">📚 自习室</div>
+
+      <div class="flex items-center gap-2 ml-4">
+        <button onclick="changeDate(-1)" class="px-2 py-1 border border-slate-200 rounded hover:bg-slate-100">‹</button>
+        <input id="dateInput" type="date" class="border border-slate-300 rounded px-2 py-1 text-sm" />
+        <button onclick="changeDate(1)" class="px-2 py-1 border border-slate-200 rounded hover:bg-slate-100">›</button>
+      </div>
+
+      <div class="flex bg-slate-100 rounded-lg p-1 ml-2">
+        <button onclick="selectSlot('MORNING')" data-slot="MORNING" class="slot-btn px-3 py-1 text-sm rounded-md font-medium">上午</button>
+        <button onclick="selectSlot('AFTERNOON')" data-slot="AFTERNOON" class="slot-btn px-3 py-1 text-sm rounded-md font-medium">下午</button>
+        <button onclick="selectSlot('EVENING')" data-slot="EVENING" class="slot-btn px-3 py-1 text-sm rounded-md font-medium">晚上</button>
+      </div>
+
+      <div class="flex-1"></div>
+
+      <!-- 管理员按钮，仅 role=1 可见 -->
+      <button id="adminBtn" onclick="openAdminPanel()" class="hidden bg-purple-600 text-white text-sm px-3 py-1.5 rounded-lg hover:bg-purple-700 font-medium">
+        🛠 管理员
+      </button>
+
+      <div id="userInfo" class="text-sm text-slate-600"></div>
+      <button onclick="logout()" class="text-sm text-slate-500 hover:text-red-600">退出</button>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <div class="lg:col-span-2 space-y-5">
+
+      <!-- 自然语言搜座 -->
+      <div class="bg-gradient-to-r from-purple-600 to-blue-600 rounded-xl p-5 text-white shadow-lg">
+        <div class="flex items-center gap-2 mb-3">
+          <span class="text-xl">✨</span>
+          <span class="font-semibold">自然语言搜座</span>
+          <span class="text-xs opacity-80">（关键词解析，无需配置 LLM）</span>
+        </div>
+        <div class="flex gap-2">
+          <input id="nlInput" type="text" placeholder="试试：明天下午有插座的座位"
+                 class="flex-1 rounded-lg px-4 py-2.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-white/50" />
+          <button onclick="doNlSearch()" class="bg-white text-blue-700 rounded-lg px-5 py-2.5 font-medium hover:bg-blue-50 transition">搜索</button>
+        </div>
+        <div id="nlHint" class="text-xs mt-2 opacity-90"></div>
+      </div>
+
+      <!-- 座位图 -->
+      <div class="bg-white rounded-xl shadow-sm p-5">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="font-semibold text-slate-700">🪑 座位图 <span id="dateLabel" class="text-slate-400 text-sm font-normal"></span></h2>
+          <div class="flex gap-4 text-xs">
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-green-400"></span>空闲</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-red-400"></span>占用</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-blue-500"></span>我的</span>
+          </div>
+        </div>
+        <div id="roomsContainer" class="space-y-4"></div>
+      </div>
+    </div>
+
+    <aside class="space-y-4">
+      <div class="bg-white rounded-xl shadow-sm p-5">
+        <h2 class="font-semibold text-slate-700 mb-3">📋 我的预约</h2>
+        <div id="myReservations" class="space-y-2 text-sm"></div>
+      </div>
+      <div class="bg-white rounded-xl shadow-sm p-5">
+        <h2 class="font-semibold text-slate-700 mb-3">⏳ 我的候补</h2>
+        <div id="myWaitlist" class="space-y-2 text-sm"></div>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<!-- ==================== 操作确认弹窗 ==================== -->
+<div id="modal" class="hidden fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-xl p-6 max-w-sm w-full">
+    <h3 id="modalTitle" class="font-semibold text-lg mb-3"></h3>
+    <p id="modalBody" class="text-slate-600 text-sm mb-4"></p>
+    <div class="flex gap-2 justify-end">
+      <button id="modalCancel" onclick="closeModal()" class="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">取消</button>
+      <button id="modalConfirm" class="px-4 py-2 rounded-lg text-white font-medium"></button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 管理员面板（role=1 才会打开） ==================== -->
+<div id="adminPanel" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[90vh] overflow-hidden flex flex-col">
+    <div class="flex items-center justify-between p-4 border-b bg-purple-50">
+      <h2 class="text-lg font-bold text-purple-700">🛠 管理员控制台</h2>
+      <button onclick="closeAdminPanel()" class="text-slate-400 hover:text-slate-700 text-2xl leading-none">&times;</button>
+    </div>
+
+    <!-- 选项卡 -->
+    <div class="flex border-b">
+      <button onclick="adminTab('stats')"   data-tab="stats"   class="admin-tab flex-1 py-2 text-sm font-medium tab-active">📊 概览</button>
+      <button onclick="adminTab('table')"  data-tab="table"  class="admin-tab flex-1 py-2 text-sm font-medium text-slate-500">🗄 数据表</button>
+      <button onclick="adminTab('race')"   data-tab="race"   class="admin-tab flex-1 py-2 text-sm font-medium text-slate-500">⚡ 并发演示</button>
+    </div>
+
+    <div class="flex-1 overflow-auto p-4 bg-slate-50">
+      <!-- 全局操作栏（任何 Tab 都能执行常用 CRUD） -->
+      <div class="bg-white rounded-lg shadow-sm p-3 mb-4 flex items-center gap-2 flex-wrap border border-slate-200">
+        <span class="text-xs text-slate-400 mr-2">管理员快速操作：</span>
+        <button onclick="showAddSeatForm()" class="bg-green-600 hover:bg-green-700 text-white text-xs px-3 py-1.5 rounded-lg font-medium">＋ 新增座位</button>
+        <button onclick="document.getElementById('tableSelect').value='seat';adminTab('table')" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-xs px-3 py-1.5 rounded-lg">👁 座位表</button>
+        <button onclick="document.getElementById('tableSelect').value='user';adminTab('table')" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-xs px-3 py-1.5 rounded-lg">👁 用户表</button>
+        <button onclick="document.getElementById('tableSelect').value='reservation';adminTab('table')" class="bg-blue-100 hover:bg-blue-200 text-blue-700 text-xs px-3 py-1.5 rounded-lg">👁 预约表</button>
+        <button onclick="doReset()" class="ml-auto bg-red-500 hover:bg-red-600 text-white text-xs px-3 py-1.5 rounded-lg">🗑 清空数据（保留用户座位）</button>
+      </div>
+
+      <!-- 新增座位表单（任何位置都能触发） -->
+      <div id="addSeatForm" class="hidden bg-green-50 border border-green-200 rounded-lg p-3 mb-4 flex items-center gap-2 text-sm">
+        <span class="font-medium text-green-700">新增座位：</span>
+        <input id="newSeatRoom" placeholder="A301" class="border border-slate-300 rounded px-2 py-1 w-24" />
+        <input id="newSeatNo" placeholder="07" class="border border-slate-300 rounded px-2 py-1 w-20" />
+        <label class="flex items-center gap-1"><input type="checkbox" id="newSeatSocket" /> 🔌</label>
+        <button onclick="addSeat()" class="bg-green-600 text-white px-3 py-1 rounded text-xs">确认</button>
+        <button onclick="document.getElementById('addSeatForm').classList.add('hidden')" class="text-slate-500 px-2 text-xs">取消</button>
+      </div>
+
+      <!-- 概览 -->
+      <div id="adminStats">
+        <div class="grid grid-cols-3 md:grid-cols-6 gap-3 mb-5">
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">用户</div><div class="text-2xl font-bold text-blue-600" id="sUsers">-</div></div>
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">座位</div><div class="text-2xl font-bold text-blue-600" id="sSeats">-</div></div>
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">预约总数</div><div class="text-2xl font-bold text-blue-600" id="sReservations">-</div></div>
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">活跃预约</div><div class="text-2xl font-bold text-green-600" id="sActiveRes">-</div></div>
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">候补总数</div><div class="text-2xl font-bold text-blue-600" id="sWaitlists">-</div></div>
+          <div class="bg-white rounded-lg p-3 shadow-sm"><div class="text-xs text-slate-500">活跃候补</div><div class="text-2xl font-bold text-green-600" id="sActiveWait">-</div></div>
+        </div>
+        <button onclick="doReset()" class="bg-red-500 hover:bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium mb-2">🗑 清空预约+候补+Redis（保留用户和座位）</button>
+        <p class="text-xs text-slate-400">清空后可反复做并发演示，不会因历史数据干扰</p>
+      </div>
+
+      <!-- 数据表（带 CRUD 操作） -->
+      <div id="adminTable" class="hidden">
+        <div class="flex items-center gap-2 mb-3 flex-wrap">
+          <label class="text-sm">选择表：</label>
+          <select id="tableSelect" class="border border-slate-300 rounded px-2 py-1 text-sm" onchange="loadTable()">
+            <option value="user">user（用户）</option>
+            <option value="seat">seat（座位）</option>
+            <option value="reservation">reservation（预约）</option>
+            <option value="waitlist">waitlist（候补）</option>
+          </select>
+          <button onclick="loadTable()" class="ml-2 bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700">刷新</button>
+        </div>
+        <div id="tableContainer" class="bg-white rounded shadow-sm overflow-auto max-h-[50vh] border"></div>
+      </div>
+
+      <!-- 并发演示 -->
+      <div id="adminRace" class="hidden">
+        <div class="bg-white rounded-lg p-4 shadow-sm mb-4">
+          <h3 class="font-semibold text-slate-700 mb-2">⚡ 并发预约演示</h3>
+          <p class="text-xs text-slate-500 mb-3">
+            选择一个空闲座位，同时发起 10 个预约请求（用 user1~user5 账号各自请求 2 次）。<br/>
+            <b>预期结果：只有 1 个成功，其余 9 个收到 409 Conflict</b> —— 靠数据库唯一索引保证。
+          </p>
+          <div class="flex items-center gap-2 mb-3">
+            <label class="text-sm">目标座位：</label>
+            <select id="raceSeat" class="border border-slate-300 rounded px-2 py-1 text-sm"></select>
+            <label class="text-sm ml-3">日期：</label>
+            <input id="raceDate" type="date" class="border border-slate-300 rounded px-2 py-1 text-sm" />
+            <label class="text-sm ml-3">时段：</label>
+            <select id="raceSlot" class="border border-slate-300 rounded px-2 py-1 text-sm">
+              <option value="MORNING">上午</option>
+              <option value="AFTERNOON">下午</option>
+              <option value="EVENING">晚上</option>
+            </select>
+          </div>
+          <button onclick="doRace()" class="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-medium">🚀 发起 10 个并发请求</button>
+        </div>
+        <div id="raceResult" class="bg-slate-900 text-green-300 rounded-lg p-4 text-xs font-mono max-h-[40vh] overflow-auto"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ==================== 全局状态 ==================== */
+const API = '';
+const SLOT_NAMES = { MORNING:'上午', AFTERNOON:'下午', EVENING:'晚上' };
+const STATUS_NAMES = { 0:'待签到', 1:'已签到', 2:'已取消', 3:'已过期' };
+
+let state = {
+  token: localStorage.getItem('token') || null,
+  user: null,
+  date: todayStr(),
+  slot: 'MORNING',
+  seats: [],
+};
+
+function todayStr() { return new Date().toISOString().slice(0,10); }
+
+function showToast(msg, type='info') {
+  const colors = { info:'bg-slate-700', success:'bg-green-600', error:'bg-red-600', warn:'bg-amber-500' };
+  const el = document.createElement('div');
+  el.className = `toast ${colors[type]||colors.info} text-white px-4 py-2 rounded-lg shadow-lg text-sm`;
+  el.textContent = msg;
+  document.getElementById('toastWrap').appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+async function api(path, opts={}) {
+  const headers = { 'Content-Type':'application/json' };
+  if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
+  const r = await fetch(API + path, { headers, ...opts });
+  if (r.status === 401) { localStorage.removeItem('token'); location.reload(); throw new Error('登录过期'); }
+  let body = null;
+  try { body = await r.json(); } catch(e) {}
+  if (!r.ok) {
+    const msg = body?.message || `HTTP ${r.status}`;
+    showToast(msg, 'error');
+    const err = new Error(msg);
+    err.status = r.status;
+    err.code = body?.code;
+    throw err;
+  }
+  return body;
+}
+
+/* ==================== 登录/注册 ==================== */
+function switchTab(t) {
+  document.getElementById('tabLogin').className = 'flex-1 py-2 text-center text-sm font-medium ' + (t==='login'?'tab-active':'text-slate-500');
+  document.getElementById('tabRegister').className = 'flex-1 py-2 text-center text-sm font-medium ' + (t==='register'?'tab-active':'text-slate-500');
+  document.getElementById('loginForm').classList.toggle('hidden', t!=='login');
+  document.getElementById('registerForm').classList.toggle('hidden', t!=='register');
+}
+async function doLogin() {
+  const username = document.getElementById('loginUser').value.trim();
+  const password = document.getElementById('loginPwd').value;
+  if (!username || !password) return showToast('请输入用户名和密码','warn');
+  try {
+    const body = await api('/api/auth/login', { method:'POST', body: JSON.stringify({username,password}) });
+    state.token = body.data.accessToken;
+    localStorage.setItem('token', state.token);
+    await loadMe();
+    enterMain();
+    const role = state.user.role === 1 ? '（管理员）' : '';
+    showToast('欢迎回来，'+state.user.nickname + role,'success');
+  } catch(e) {}
+}
+async function doRegister() {
+  const username = document.getElementById('regUser').value.trim();
+  const nickname = document.getElementById('regNick').value.trim();
+  const password = document.getElementById('regPwd').value;
+  if (!username||!nickname||!password) return showToast('请完整填写','warn');
+  try {
+    await api('/api/auth/register', { method:'POST', body: JSON.stringify({username,nickname,password}) });
+    showToast('注册成功，请登录','success');
+    switchTab('login');
+  } catch(e) {}
+}
+async function loadMe() {
+  const body = await api('/api/auth/me');
+  state.user = body.data;
+  document.getElementById('userInfo').textContent = (state.user.nickname||state.user.username) + (state.user.role===1?' 👑':'');
+  // role=1 显示管理员按钮
+  if (state.user.role === 1) document.getElementById('adminBtn').classList.remove('hidden');
+}
+function logout() {
+  localStorage.removeItem('token');
+  state.token = null;
+  location.reload();
+}
+
+/* ==================== 主界面 ==================== */
+function enterMain() {
+  document.getElementById('authView').classList.add('hidden');
+  document.getElementById('mainView').classList.remove('hidden');
+  document.getElementById('dateInput').value = state.date;
+  document.getElementById('dateInput').min = todayStr();
+  selectSlot(state.slot, true);
+  refreshAll();
+}
+function selectSlot(slot, skipRefresh) {
+  state.slot = slot;
+  document.querySelectorAll('.slot-btn').forEach(b => {
+    b.classList.toggle('bg-blue-600', b.dataset.slot===slot);
+    b.classList.toggle('text-white', b.dataset.slot===slot);
+    b.classList.toggle('hover:bg-slate-200', b.dataset.slot!==slot);
+  });
+  if (!skipRefresh) refreshAll();
+}
+function changeDate(delta) {
+  const d = new Date(state.date);
+  d.setDate(d.getDate() + delta);
+  state.date = d.toISOString().slice(0,10);
+  document.getElementById('dateInput').value = state.date;
+  refreshAll();
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const input = document.getElementById('dateInput');
+  if (input) input.addEventListener('change', e => { state.date = e.target.value; refreshAll(); });
+});
+
+async function refreshAll() {
+  await Promise.all([loadSeats(), loadMyReservations(), loadMyWaitlist()]);
+}
+
+/* ==================== 座位图 ==================== */
+async function loadSeats() {
+  document.getElementById('dateLabel').textContent = state.date + ' ' + SLOT_NAMES[state.slot];
+  const body = await api(`/api/seats?date=${state.date}&slotCode=${state.slot}`);
+  state.seats = body.data;
+  renderRooms();
+}
+function renderRooms() {
+  const rooms = {};
+  state.seats.forEach(s => { (rooms[s.roomNo] = rooms[s.roomNo] || []).push(s); });
+  const container = document.getElementById('roomsContainer');
+  container.innerHTML = '';
+  Object.keys(rooms).sort().forEach(roomNo => {
+    const roomEl = document.createElement('div');
+    roomEl.className = 'room-card rounded-lg p-4';
+    roomEl.innerHTML = `<h3 class="text-sm font-semibold text-slate-700 mb-3">🏫 自习室 ${roomNo}</h3>`;
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-4 md:grid-cols-6 gap-3';
+    rooms[roomNo].sort((a,b)=>a.seatNo.localeCompare(b.seatNo)).forEach(s => {
+      const div = document.createElement('button');
+      let cls = 'seat rounded-lg py-3 text-xs font-semibold text-white shadow-sm ';
+      if (s.mine) cls += 'mine bg-blue-500 cursor-pointer';
+      else if (s.occupied) cls += 'occupied bg-red-400 cursor-not-allowed';
+      else cls += 'bg-green-400 hover:bg-green-500 cursor-pointer';
+      div.className = cls;
+      const socket = s.hasSocket ? '🔌' : '   ';
+      div.innerHTML = `<div>${s.seatNo}</div><div class="text-[10px] opacity-80">${socket}</div>`;
+      div.onclick = () => handleSeatClick(s);
+      grid.appendChild(div);
+    });
+    roomEl.appendChild(grid);
+    container.appendChild(roomEl);
+  });
+}
+
+function handleSeatClick(seat) {
+  if (seat.mine) {
+    openModal('我的座位', `${seat.roomNo}-${seat.seatNo}，${state.date} ${SLOT_NAMES[state.slot]}<br/>要取消预约吗？`,
+      '取消预约', '#f97316', () => cancelMySeat(seat));
+  } else if (!seat.occupied) {
+    openModal('预约座位', `${seat.roomNo}-${seat.seatNo}（${seat.hasSocket?'有':'无'}插座）<br/>${state.date} ${SLOT_NAMES[state.slot]}<br/>确认预约？`,
+      '确认预约', '#2563eb', () => bookSeat(seat));
+  } else {
+    openModal('加入候补', `${seat.roomNo}-${seat.seatNo} 已被占用，<br/>是否加入候补队列？`,
+      '加入候补', '#8b5cf6', () => joinWaitlist(seat));
+  }
+}
+
+async function bookSeat(seat) {
+  closeModal();
+  try {
+    await api('/api/reservations', { method:'POST', body: JSON.stringify({ seatId:seat.id, reserveDate:state.date, slotCode:state.slot }) });
+    showToast('预约成功！','success');
+    await refreshAll();
+  } catch(e) {}
+}
+async function cancelMySeat(seat) {
+  closeModal();
+  const mine = (await api('/api/reservations/my')).data;
+  const target = mine.find(r => r.seatId===seat.id && r.reserveDate===state.date && r.slotCode===state.slot && r.status===0);
+  if (!target) return showToast('预约记录不存在','warn');
+  try {
+    await api(`/api/reservations/${target.id}/cancel`, { method:'PUT' });
+    showToast('已取消','success');
+    await refreshAll();
+  } catch(e) {}
+}
+async function joinWaitlist(seat) {
+  closeModal();
+  try {
+    await api('/api/waitlist', { method:'POST', body: JSON.stringify({ seatId:seat.id, reserveDate:state.date, slotCode:state.slot }) });
+    showToast('已加入候补','success');
+    await refreshAll();
+  } catch(e) {}
+}
+async function leaveWaitlist(w) {
+  openModal('退出候补', `${w.roomNo}-${w.seatNo} ${w.reserveDate} ${SLOT_NAMES[w.slotCode]}`,
+    '退出', '#ef4444', async () => {
+      closeModal();
+      try { await api(`/api/waitlist/${w.id}`, { method:'DELETE' }); showToast('已退出候补','success'); await loadMyWaitlist(); }
+      catch(e) {}
+    });
+}
+
+/* ==================== 我的预约/候补 ==================== */
+async function loadMyReservations() {
+  const body = await api('/api/reservations/my');
+  const list = body.data || [];
+  const el = document.getElementById('myReservations');
+  if (!list.length) { el.innerHTML = '<p class="text-slate-400 text-xs">暂无预约记录</p>'; return; }
+  list.sort((a,b) => ((b.status===0||b.status===1)?1:0) - ((a.status===0||a.status===1)?1:0));
+  el.innerHTML = list.slice(0,8).map(r => `
+    <div class="flex items-center justify-between p-2 rounded ${r.activeFlag?'bg-blue-50':'bg-slate-50'}">
+      <div>
+        <div class="font-medium text-slate-700">${r.roomNo}-${r.seatNo}</div>
+        <div class="text-xs text-slate-500">${r.reserveDate} ${SLOT_NAMES[r.slotCode]}</div>
+      </div>
+      <span class="text-xs px-2 py-0.5 rounded ${
+        r.status===0?'bg-amber-100 text-amber-700':
+        r.status===1?'bg-green-100 text-green-700':
+        r.status===2?'bg-red-100 text-red-600':'bg-slate-200 text-slate-600'
+      }">${STATUS_NAMES[r.status]}</span>
+    </div>
+  `).join('');
+}
+async function loadMyWaitlist() {
+  const body = await api('/api/waitlist/my');
+  const list = body.data || [];
+  const el = document.getElementById('myWaitlist');
+  if (!list.length) { el.innerHTML = '<p class="text-slate-400 text-xs">暂无候补</p>'; return; }
+  el.innerHTML = list.map(w => `
+    <div class="flex items-center justify-between p-2 rounded bg-purple-50">
+      <div>
+        <div class="font-medium text-slate-700">${w.roomNo}-${w.seatNo}</div>
+        <div class="text-xs text-slate-500">${w.reserveDate} ${SLOT_NAMES[w.slotCode]} · 排队中</div>
+      </div>
+      <button onclick='leaveWaitlist(${JSON.stringify(w)})' class="text-xs text-red-500 hover:text-red-700">退出</button>
+    </div>
+  `).join('');
+}
+
+/* ==================== 自然语言搜座 ==================== */
+async function doNlSearch() {
+  const q = document.getElementById('nlInput').value.trim();
+  if (!q) return showToast('输入点啥吧','warn');
+  try {
+    const body = await api('/api/seats/nl-search', { method:'POST', body: JSON.stringify({ query:q }) });
+    const { filter, seats } = body.data;
+    const hint = [];
+    if (filter.date) hint.push('📅 ' + filter.date);
+    if (filter.slotCode) hint.push('🕐 ' + SLOT_NAMES[filter.slotCode]);
+    if (filter.hasSocket != null && filter.hasSocket !== '') hint.push('🔌 ' + (filter.hasSocket?'有插座':'无插座'));
+    document.getElementById('nlHint').innerHTML = hint.length
+      ? '解析到：' + hint.join('　') + `　→ 命中 ${seats.length} 个座位`
+      : `命中 ${seats.length} 个座位（条件不足，返回全部）`;
+    if (filter.date && filter.slotCode && filter.date >= todayStr()) {
+      state.date = filter.date; state.slot = filter.slotCode;
+      document.getElementById('dateInput').value = filter.date;
+      selectSlot(filter.slotCode);
+    }
+  } catch(e) {}
+}
+
+/* ==================== 弹窗 ==================== */
+function openModal(title, body, confirmText, color, action) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = body;
+  const btn = document.getElementById('modalConfirm');
+  btn.textContent = confirmText; btn.style.backgroundColor = color;
+  btn.onclick = action;
+  document.getElementById('modal').classList.remove('hidden');
+}
+function closeModal() { document.getElementById('modal').classList.add('hidden'); }
+document.addEventListener('click', e => {
+  if (e.target.id==='modal') closeModal();
+});
+
+/* ==================== 管理员面板 ==================== */
+function openAdminPanel() {
+  document.getElementById('adminPanel').classList.remove('hidden');
+  adminTab('stats');
+}
+function closeAdminPanel() { document.getElementById('adminPanel').classList.add('hidden'); }
+document.addEventListener('click', e => { if (e.target.id==='adminPanel') closeAdminPanel(); });
+
+function adminTab(tab) {
+  document.querySelectorAll('.admin-tab').forEach(b => {
+    b.classList.toggle('tab-active', b.dataset.tab===tab);
+    b.classList.toggle('text-slate-500', b.dataset.tab!==tab);
+  });
+  document.getElementById('adminStats').classList.toggle('hidden', tab!=='stats');
+  document.getElementById('adminTable').classList.toggle('hidden', tab!=='table');
+  document.getElementById('adminRace').classList.toggle('hidden', tab!=='race');
+  if (tab==='stats') loadStats();
+  if (tab==='table') loadTable();
+  if (tab==='race') loadRaceSetup();
+}
+
+async function loadStats() {
+  try {
+    const s = (await api('/api/admin/stats')).data;
+    document.getElementById('sUsers').textContent = s.users;
+    document.getElementById('sSeats').textContent = s.seats;
+    document.getElementById('sReservations').textContent = s.reservations;
+    document.getElementById('sActiveRes').textContent = s.activeReservations;
+    document.getElementById('sWaitlists').textContent = s.waitlists;
+    document.getElementById('sActiveWait').textContent = s.activeWaitlists;
+  } catch(e) {}
+}
+
+async function loadTable() {
+  const name = document.getElementById('tableSelect').value;
+  document.getElementById('addSeatForm').classList.add('hidden');
+  try {
+    const list = (await api('/api/admin/table?name=' + name)).data;
+    const c = document.getElementById('tableContainer');
+    if (!list || !list.length) { c.innerHTML = '<p class="p-4 text-slate-400 text-sm">表为空</p>'; return; }
+    const cols = Object.keys(list[0]).filter(k => k !== 'password');
+    const needsOps = ['user','seat','reservation'].includes(name);
+    c.innerHTML = `<table class="admin-table w-full border-collapse"><thead><tr>
+      ${cols.map(c=>`<th class="border border-slate-200 px-2 py-1 text-left text-slate-600">${c}</th>`).join('')}
+      ${needsOps ? '<th class="border border-slate-200 px-2 py-1 text-center text-slate-600" style="width:200px">操作</th>' : ''}
+    </tr></thead><tbody>
+      ${list.map(row => `<tr class="admin-row">
+        ${cols.map(col => `<td class="border border-slate-200 px-2 py-1">${formatCell(row[col],col)}</td>`).join('')}
+        ${needsOps ? `<td class="border border-slate-200 px-2 py-1 text-center whitespace-nowrap">${renderOps(name,row)}</td>` : ''}
+      </tr>`).join('')}
+    </tbody></table>`;
+  } catch(e) {}
+}
+
+function renderOps(table, row) {
+  const btn = (label, color, action) => `<button class="text-xs px-2 py-0.5 rounded ${color}" onclick='${action}'>${label}</button>`;
+  if (table === 'user') {
+    const toggle = row.status === 1
+      ? btn('禁用','bg-amber-100 text-amber-700 hover:bg-amber-200',`toggleUser(${row.id},0)`)
+      : btn('启用','bg-green-100 text-green-700 hover:bg-green-200',`toggleUser(${row.id},1)`);
+    return toggle + btn('删','bg-red-100 text-red-600 hover:bg-red-200 ml-1',`deleteUser(${row.id},"${row.username}")`);
+  }
+  if (table === 'seat') {
+    const toggle = row.status === 1
+      ? btn('禁用','bg-amber-100 text-amber-700 hover:bg-amber-200',`toggleSeat(${row.id},0)`)
+      : btn('启用','bg-green-100 text-green-700 hover:bg-green-200',`toggleSeat(${row.id},1)`);
+    return toggle + btn('删','bg-red-100 text-red-600 hover:bg-red-200 ml-1',`deleteSeat(${row.id},"${row.roomNo}-${row.seatNo}")`);
+  }
+  if (table === 'reservation') {
+    if (row.active_flag !== null && row.active_flag === 1) {
+      return btn('强制取消','bg-red-100 text-red-600 hover:bg-red-200',`forceCancel(${row.id})`);
+    }
+    return '<span class="text-slate-300">-</span>';
+  }
+  return '';
+}
+
+async function toggleSeat(id, status) {
+  try {
+    await api(`/api/admin/seats/${id}/status?status=${status}`, { method:'PUT' });
+    showToast(status===1?'座位已启用':'座位已禁用','success'); loadTable(); loadStats();
+  } catch(e) {}
+}
+async function toggleUser(id, status) {
+  try {
+    await api(`/api/admin/users/${id}/status?status=${status}`, { method:'PUT' });
+    showToast(status===1?'用户已启用':'用户已禁用','success'); loadTable(); loadStats();
+  } catch(e) {}
+}
+function deleteSeat(id, label) {
+  openModal('删除座位', `确定删除 ${label}？<br/><span class="text-red-500 text-xs">如果该座位有活跃预约或候补会被拒绝</span>`,
+    '删除', '#ef4444', async () => {
+      closeModal();
+      try {
+        await api(`/api/admin/seats/${id}`, { method:'DELETE' });
+        showToast('已删除','success'); loadTable(); loadStats();
+      } catch(e) {}
+    });
+}
+function deleteUser(id, label) {
+  openModal('删除用户', `确定删除 ${label}？<br/><span class="text-red-500 text-xs">如果该用户有活跃预约或候补会被拒绝</span>`,
+    '删除', '#ef4444', async () => {
+      closeModal();
+      try {
+        await api(`/api/admin/users/${id}`, { method:'DELETE' });
+        showToast('已删除','success'); loadTable(); loadStats();
+      } catch(e) {}
+    });
+}
+function forceCancel(id) {
+  openModal('强制取消预约', `管理员特权：强制取消预约 #${id}<br/><span class="text-red-500 text-xs">不走普通用户的配额限制</span>`,
+    '强制取消', '#ef4444', async () => {
+      closeModal();
+      try {
+        await api(`/api/admin/reservations/${id}/force-cancel`, { method:'PUT' });
+        showToast('已强制取消，候补将自动递补','success'); loadTable(); loadStats();
+      } catch(e) {}
+    });
+}
+function showAddSeatForm() {
+  document.getElementById('addSeatForm').classList.remove('hidden');
+  document.getElementById('newSeatRoom').focus();
+}
+async function addSeat() {
+  const roomNo = document.getElementById('newSeatRoom').value.trim();
+  const seatNo = document.getElementById('newSeatNo').value.trim();
+  const hasSocket = document.getElementById('newSeatSocket').checked ? 1 : 0;
+  if (!roomNo || !seatNo) return showToast('填自习室编号和座位号','warn');
+  try {
+    await api('/api/admin/seats', { method:'POST', body: JSON.stringify({roomNo,seatNo,hasSocket}) });
+    showToast(`已新增 ${roomNo}-${seatNo}`,'success');
+    document.getElementById('newSeatRoom').value = '';
+    document.getElementById('newSeatNo').value = '';
+    document.getElementById('addSeatForm').classList.add('hidden');
+    loadTable(); loadStats();
+  } catch(e) {}
+}
+
+function formatCell(v, col) {
+  if (v === null || v === undefined || v === '') return '<span class="text-slate-300">NULL</span>';
+  if (col === 'role') return v == 1 ? '<span class="text-purple-600 font-bold">👑admin</span>' : 'user';
+  if (col === 'status') return STATUS_NAMES[v] !== undefined ? STATUS_NAMES[v] + '('+v+')' : v;
+  if (col === 'active_flag') return v === 1 ? '<span class="text-green-600">●</span>' : '<span class="text-slate-300">○</span>';
+  if (col === 'has_socket') return v === 1 ? '🔌' : '—';
+  if (typeof v === 'string' && v.includes('T')) return v.replace('T',' ').substring(0,19);
+  return String(v);
+}
+
+async function doReset() {
+  openModal('清空数据', '将删除所有预约、候补记录和 Redis 数据<br/><b>保留用户和座位</b>，确定？',
+    '确认清空', '#ef4444', async () => {
+      closeModal();
+      try {
+        const r = (await api('/api/admin/reset', { method:'DELETE' })).data;
+        showToast(`已清：预约${r.reservationsDeleted} 条，候补${r.waitlistsDeleted} 条，Redis key${r.redisKeysDeleted} 个`, 'success');
+        loadStats();
+        refreshAll();
+      } catch(e) {}
+    });
+}
+
+async function loadRaceSetup() {
+  try {
+    // 自动选明天（避免约过去的时段被后端 400 拒掉）
+    const defaultDate = new Date(); defaultDate.setDate(defaultDate.getDate() + 1);
+    const dateStr = defaultDate.toISOString().slice(0,10);
+
+    // 试多个日期+时段，选第一个有空闲座位的
+    const candidates = [];
+    for (let offset = 1; offset <= 3; offset++) {
+      const d = new Date(); d.setDate(d.getDate() + offset);
+      const ds = d.toISOString().slice(0,10);
+      for (const slot of ['MORNING','AFTERNOON','EVENING']) {
+        candidates.push({ date: ds, slot });
+      }
+    }
+    const sel = document.getElementById('raceSeat');
+    let picked = null;
+    for (const c of candidates) {
+      const seats = (await api(`/api/seats?date=${c.date}&slotCode=${c.slot}`)).data;
+      const free = seats.filter(s => !s.occupied);
+      if (free.length) {
+        picked = c;
+        sel.innerHTML = free.map(s => `<option value="${s.id}">${s.roomNo}-${s.seatNo} (${s.hasSocket?'🔌':'  '})</option>`).join('');
+        break;
+      }
+    }
+    if (!picked) {
+      sel.innerHTML = '<option>未来 3 天内无空闲座位，请清库后重试</option>';
+      document.getElementById('raceDate').value = dateStr;
+      return;
+    }
+    document.getElementById('raceDate').value = picked.date;
+    document.getElementById('raceSlot').value = picked.slot;
+  } catch(e) {}
+}
+
+async function doRace() {
+  const seatId = parseInt(document.getElementById('raceSeat').value);
+  const date = document.getElementById('raceDate').value;
+  const slot = document.getElementById('raceSlot').value;
+  if (!seatId) return showToast('请先清库或换日期','warn');
+
+  const log = (m, cls='') => {
+    const el = document.getElementById('raceResult');
+    const d = document.createElement('div');
+    d.className = cls; d.textContent = m; el.appendChild(d);
+    el.scrollTop = el.scrollHeight;
+  };
+
+  const el = document.getElementById('raceResult'); el.innerHTML = '';
+  log(`🚀 同时向 seat=${seatId} ${date} ${SLOT_NAMES[slot]} 发起 10 个并发请求...`);
+  log('');
+
+  // 先登录 5 个用户，各拿 token
+  const accounts = [];
+  for (let i = 1; i <= 5; i++) {
+    try {
+      const r = await fetch('/api/auth/login', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ username:'user'+i, password:'123456' })
+      });
+      const body = await r.json();
+      if (body.data?.accessToken) accounts.push({ name:'user'+i, token:body.data.accessToken });
+    } catch(e) {}
+  }
+  // 每个账号发 2 次 = 10 个请求
+  const results = [];
+  const body = JSON.stringify({ seatId, reserveDate:date, slotCode:slot });
+
+  // 并发发（Promise.all）
+  const promises = [];
+  for (const acc of accounts) {
+    for (let k = 0; k < 2; k++) {
+      promises.push(fetch('/api/reservations', {
+        method:'POST',
+        headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+acc.token},
+        body
+      }).then(r => r.json().then(j => ({ acc:acc.name, ok:r.ok, status:r.status, code:j?.code, msg:j?.message }))));
+    }
+  }
+
+  const start = performance.now();
+  const outcomes = await Promise.all(promises);
+  const elapsed = (performance.now() - start).toFixed(0);
+
+  let success = 0, conflict = 0, other = 0;
+  outcomes.forEach(o => {
+    if (o.ok) { success++; log(`  ✓ ${o.acc} 预约成功  id=${o.data?.id || '-'}`, 'text-green-400'); }
+    else if (o.status === 409) { conflict++; log(`  ✗ ${o.acc} 冲突  code=${o.code}  "${o.msg}"`, 'text-red-400'); }
+    else { other++; log(`  ? ${o.acc} status=${o.status}  ${o.msg}`, 'text-yellow-400'); }
+  });
+
+  log('');
+  log(`⏱ 总耗时 ${elapsed}ms   ─── 结果汇总 ───`, 'text-white font-bold');
+  log(`  ✅ 成功：${success}`, 'text-green-400 font-bold');
+  log(`  ❌ 冲突：${conflict}`, 'text-red-400 font-bold');
+  if (other) log(`  ⚠ 其他：${other}`, 'text-yellow-400 font-bold');
+  log('');
+  if (success === 1 && conflict === 9) {
+    log('🎉 完美！唯一索引保证了并发正确性 —— 只有 1 个成功，其余全部被挡住了', 'text-green-300');
+  } else {
+    log(`⚠ 结果异常：预期 1 成功 / 9 冲突，请检查座位是否真的空闲。可以点「清空数据」后重试。`, 'text-yellow-400');
+  }
+}
+
+/* ==================== 启动 ==================== */
+(async () => {
+  if (state.token) {
+    try { await loadMe(); enterMain(); } catch(e) { showToast('登录已过期，请重新登录','warn'); }
+  }
+})();
+</script>
+</body>
+</html>

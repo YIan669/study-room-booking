@@ -32,7 +32,9 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
         String token = header.substring(PREFIX.length()).trim();
         Claims claims = jwtService.parse(token, JwtService.TYPE_ACCESS); // 过期或伪造都会抛异常
-        UserContext.set(Long.valueOf(claims.getSubject()));              // 注入用户 id
+        Long userId = Long.valueOf(claims.getSubject());                   // 注入用户 id
+        Integer role = claims.get("role", Integer.class);                  // 注入角色，免查库
+        UserContext.set(userId, role);
         return true;
     }
 

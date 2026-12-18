@@ -59,14 +59,16 @@ public class JwtService {
      * 签发 access token
      * @param userId   用户主键
      * @param username 登录名，放进 claim 便于前端展示
+     * @param role     角色（0 普通用户 / 1 管理员），让拦截器免查库
      */
-    public String createAccessToken(Long userId, String username) {
+    public String createAccessToken(Long userId, String username, int role) {
         long now = System.currentTimeMillis();
         return Jwts.builder()
                 .subject(String.valueOf(userId))                       // subject 存用户 id
                 .id(UUID.randomUUID().toString())                      // jti，access 不落库可忽略
                 .claim("type", TYPE_ACCESS)                            // 类型标记
                 .claim("username", username)                           // 冗余字段
+                .claim("role", role)                                   // 角色，拦截器直接用
                 .issuedAt(new Date(now))                               // 签发时间
                 .expiration(new Date(now + props.getAccessTtl().toMillis())) // 过期时间
                 .signWith(key, Jwts.SIG.HS256)                         // 对称签名

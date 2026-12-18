@@ -100,7 +100,7 @@ public class AuthService {
         }
         // ② 成功清零，下次从 0 开始计
         loginGuard.recordSuccess(username);
-        return issue(user.getId(), user.getUsername());
+        return issue(user); // 已经查到完整 User，直接走 issue(User) 不重复查库
     }
 
     /**
@@ -175,19 +175,26 @@ public class AuthService {
         return user;
     }
 
-    /** 按用户主键签发，需回查用户名 */
+    /**
+     * 最底层签发：从完整 User 对象直接生成双 token
+     * 登录链路已经查到 user 了，走这里不重复查库
+     */
+    private TokenPairVO issue(User user) {
+        int role = user.getRole() == null ? 0 : user.getRole();
+        String access = jwtService.createAccessToken(user.getId(), user.getUsername(), role);
+        String refresh = jwtService.createRefreshToken(user.getId());
+        return new TokenPairVO(access, refresh, jwtProperties.getAccessTtl().toSeconds());
+    }
+
+    /**
+     * 次底层签发：只有 userId 时回查完整用户再走 issue(User)
+     * refresh 链路只有 userId，走这里
+     */
     private TokenPairVO issue(Long userId) {
         User user = userMapper.selectById(userId);
         if (user == null || user.getStatus() == null || user.getStatus() != 1) {
             throw new BizException(ErrorCode.USER_DISABLED);
         }
-        return issue(userId, user.getUsername());
-    }
-
-    /** 真正生成双 token */
-    private TokenPairVO issue(Long userId, String username) {
-        String access = jwtService.createAccessToken(userId, username);  // 无状态，服务端不存
-        String refresh = jwtService.createRefreshToken(userId);          // jti 写入 Redis 白名单
-        return new TokenPairVO(access, refresh, jwtProperties.getAccessTtl().toSeconds());
+        return issue(user);
     }
 }
