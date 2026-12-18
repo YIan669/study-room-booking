@@ -22,6 +22,10 @@ import org.testcontainers.utility.DockerImageName;
  *
  * 没有 Docker 且未设置 IT_EXTERNAL 时，本类整体跳过（构建仍然是成功的），
  * 而不是因为容器起不来把整个 mvn package 判成失败。
+ *
+ * 注意：JUnit 的条件注解不会从父类继承，子类必须自己再标一次
+ * （@EnabledIf("com.example.studyroom.DockerSupport#isTestEnvironmentReady")），
+ * 这里的标注只起声明作用，并不生效。
  */
 @SpringBootTest
 @ActiveProfiles("test")

@@ -10,6 +10,7 @@ import com.example.studyroom.mapper.SeatMapper;
 import com.example.studyroom.mapper.UserMapper;
 import com.example.studyroom.service.ReservationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.LocalDate;
@@ -30,7 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 并发抢座：同一座位、同一时段、6 个不同用户同时下单。
  * 正确性不靠应用层加锁，而靠数据库唯一索引 uk_seat_date_slot_flag。
  * 期望：每轮恰好 1 个成功，其余 5 个收到 40901，且数据库只有 1 条有效预约。
+ * 没有 Docker 且未设置 IT_EXTERNAL 时整类跳过（JUnit 的条件注解不会被继承，所以这里要再标一次）。
  */
+@EnabledIf("com.example.studyroom.DockerSupport#isTestEnvironmentReady")
 class ReservationConcurrencyTest extends IntegrationTestBase {
 
     private static final int THREADS = 6;
