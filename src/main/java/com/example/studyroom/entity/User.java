@@ -3,6 +3,7 @@ package com.example.studyroom.entity;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -18,7 +19,14 @@ public class User {
     private Long id;
 
     private String username;     // 登录名
-    private String password;     // BCrypt 密文
+
+    /**
+     * BCrypt 密文
+     * @JsonIgnore 是最后一道防线：管理端 /api/admin/table?name=user 会把实体直接序列化返回，
+     * 只在 Service 里 setPassword(null) 挡不住所有出口，字段级屏蔽才能保证任何响应都不带哈希
+     */
+    @JsonIgnore
+    private String password;
     private String nickname;     // 昵称
     private Integer role;        // 0-普通 1-管理员
     private Integer status;      // 1-正常 0-禁用

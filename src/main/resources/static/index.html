@@ -552,15 +552,24 @@ async function loadStats() {
   } catch(e) {}
 }
 
-async function loadTable() {
+async function loadTable(page = 1) {
   const name = document.getElementById('tableSelect').value;
   document.getElementById('addSeatForm').classList.add('hidden');
   try {
-    const list = (await api('/api/admin/table?name=' + name)).data;
+    const res = (await api(`/api/admin/table?name=${name}&page=${page}&size=20`)).data;
+    const list = res.records || [];
     const c = document.getElementById('tableContainer');
-    if (!list || !list.length) { c.innerHTML = '<p class="p-4 text-slate-400 text-sm">表为空</p>'; return; }
+    if (!list.length) { c.innerHTML = '<p class="p-4 text-slate-400 text-sm">表为空</p>'; return; }
     const cols = Object.keys(list[0]).filter(k => k !== 'password');
     const needsOps = ['user','seat','reservation'].includes(name);
+    const totalPages = Math.max(1, Math.ceil(res.total / res.size));
+    const pager = `<div class="flex items-center gap-2 px-2 py-2 text-xs text-slate-500">
+      <button class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 ${res.page <= 1 ? 'opacity-40 pointer-events-none' : ''}"
+        onclick="loadTable(${res.page - 1})">上一页</button>
+      <span>第 ${res.page} / ${totalPages} 页，共 ${res.total} 条</span>
+      <button class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 ${res.page >= totalPages ? 'opacity-40 pointer-events-none' : ''}"
+        onclick="loadTable(${res.page + 1})">下一页</button>
+    </div>`;
     c.innerHTML = `<table class="admin-table w-full border-collapse"><thead><tr>
       ${cols.map(c=>`<th class="border border-slate-200 px-2 py-1 text-left text-slate-600">${c}</th>`).join('')}
       ${needsOps ? '<th class="border border-slate-200 px-2 py-1 text-center text-slate-600" style="width:200px">操作</th>' : ''}
@@ -569,8 +578,8 @@ async function loadTable() {
         ${cols.map(col => `<td class="border border-slate-200 px-2 py-1">${formatCell(row[col],col)}</td>`).join('')}
         ${needsOps ? `<td class="border border-slate-200 px-2 py-1 text-center whitespace-nowrap">${renderOps(name,row)}</td>` : ''}
       </tr>`).join('')}
-    </tbody></table>`;
-  } catch(e) {}
+    </tbody></table>` + pager;
+  } catch(e) { console.error(e); }
 }
 
 function renderOps(table, row) {
@@ -588,7 +597,7 @@ function renderOps(table, row) {
     return toggle + btn('删','bg-red-100 text-red-600 hover:bg-red-200 ml-1',`deleteSeat(${row.id},"${row.roomNo}-${row.seatNo}")`);
   }
   if (table === 'reservation') {
-    if (row.active_flag !== null && row.active_flag === 1) {
+    if (row.activeFlag === 1) {
       return btn('强制取消','bg-red-100 text-red-600 hover:bg-red-200',`forceCancel(${row.id})`);
     }
     return '<span class="text-slate-300">-</span>';

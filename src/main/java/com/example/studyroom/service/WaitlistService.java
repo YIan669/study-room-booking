@@ -40,19 +40,22 @@ public class WaitlistService {
     private final WaitlistPromotionService promotionService;
     private final DelayQueueService delayQueueService;
     private final int expireBeforeMinutes; // 开课前多少分钟候补自动失效
+    private final int maxAdvanceDays;      // 最多可提前候补的天数，与直接预约同一份配置
 
     public WaitlistService(WaitlistMapper waitlistMapper,
                            SeatMapper seatMapper,
                            ReservationMapper reservationMapper,
                            WaitlistPromotionService promotionService,
                            DelayQueueService delayQueueService,
-                           @Value("${app.waitlist.expire-before-slot-minutes:30}") int expireBeforeMinutes) {
+                           @Value("${app.waitlist.expire-before-slot-minutes:30}") int expireBeforeMinutes,
+                           @Value("${app.booking.max-advance-days:30}") int maxAdvanceDays) {
         this.waitlistMapper = waitlistMapper;
         this.seatMapper = seatMapper;
         this.reservationMapper = reservationMapper;
         this.promotionService = promotionService;
         this.delayQueueService = delayQueueService;
         this.expireBeforeMinutes = expireBeforeMinutes;
+        this.maxAdvanceDays = maxAdvanceDays;
     }
 
     /**
@@ -73,10 +76,15 @@ public class WaitlistService {
         if (!isOccupied(seat.getId(), req.getReserveDate(), slot.name())) {
             throw new BizException(ErrorCode.PARAM_ERROR, "该座位当前空闲，请直接预约");
         }
+        // 与直接预约同一上限：不能绕过预约上限，用排队把远期座位先占住
+        if (req.getReserveDate().isAfter(LocalDate.now(Slot.ZONE).plusDays(maxAdvanceDays))) {
+            throw new BizException(ErrorCode.PARAM_ERROR,
+                    "最多只能候补 " + maxAdvanceDays + " 天内的座位");
+        }
         // 候补有效期 = 时段开始 - expireBeforeMinutes。
         // 已过这个点就不让排队：否则排进去下一秒就被判超时，纯属戏弄用户
         LocalDateTime expireAt = WaitlistRules.expireAt(req.getReserveDate(), slot.name(), expireBeforeMinutes);
-        if (LocalDateTime.now().isAfter(expireAt)) {
+        if (LocalDateTime.now(Slot.ZONE).isAfter(expireAt)) {
             throw new BizException(ErrorCode.PARAM_ERROR,
                     "距该时段开始不足 " + expireBeforeMinutes + " 分钟，无法候补");
         }
@@ -135,7 +143,7 @@ public class WaitlistService {
         }
         LocalDateTime expireAt = WaitlistRules.expireAt(
                 w.getReserveDate(), w.getSlotCode(), expireBeforeMinutes);
-        if (LocalDateTime.now().isBefore(expireAt)) {
+        if (LocalDateTime.now(Slot.ZONE).isBefore(expireAt)) {
             return false; // 兜底扫描可能捞到未到期的记录，这里拦住
         }
         int rows = waitlistMapper.casExpire(w.getId(), WaitlistRules.expireReason(expireBeforeMinutes));

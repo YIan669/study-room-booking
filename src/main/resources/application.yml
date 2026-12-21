@@ -14,7 +14,8 @@ spring:
     # serverTimezone + allowPublicKeyRetrieval 是 MySQL 8 驱动必需的参数
     url: jdbc:mysql://127.0.0.1:3306/study_room?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:123456}
+    # 不设默认值：拿不到环境变量就启动失败，好过静默用 123456 连生产库
+    password: ${MYSQL_PASSWORD}
     hikari:
       maximum-pool-size: 20        # 连接池上限，并发压测时够用
       minimum-idle: 5              # 常驻空闲连接
@@ -48,14 +49,22 @@ mybatis-plus:
 
 # --------------------- 业务自定义配置 ---------------------
 app:
+  # 跨域白名单：逗号分隔，只放行这里列出的来源
+  # 本地调试填前端 dev server 地址；生产必须用 CORS_ALLOWED_ORIGINS 覆盖成真实域名
+  # 不配（留空）等于完全关闭跨域，项目自带的 static/index.html 与接口同源，不受影响
+  cors:
+    allowed-origins: "${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}"
+
   # 初始测试账号的密码，仅开发环境使用
   # 不要写成数据库密码，否则一处泄露等于两处失守
   init.default-password: 123456
+  # 是否初始化演示账号与座位：生产必须设为 false（INIT_ENABLED=false）
+  init.enabled: ${INIT_ENABLED:true}
 
   jwt:
-    # HS256 要求密钥至少 256 bit（32 字节），此处为开发用固定值
-    # 生产环境必须通过 JWT_SECRET 环境变量注入
-    secret: ${JWT_SECRET:c3R1ZHktcm9vbS1ib29raW5nLXN5c3RlbS1qd3Qtc2VjcmV0LWtleS0yMDI2}
+    # HS256 要求密钥至少 256 bit（32 字节）
+    # 不提供默认值：没有 JWT_SECRET 就启动失败，杜绝「忘了配密钥却用弱默认值上线」
+    secret: ${JWT_SECRET}
     access-ttl: 30m          # access token 有效期，短时效
     refresh-ttl: 7d          # refresh token 有效期，长时效
     refresh-grace: 30s       # 续签宽限期，解决多标签页并发刷新互相踢人
@@ -64,6 +73,7 @@ app:
     checkin-grace-minutes: 15   # 时段开始后 15 分钟未签到即释放
     cancel-limit-per-month: 3   # 每个用户自然月内最多取消次数（只计成功取消的预约）
     cancel-window-minutes: 15   # 距时段开始不足该分钟数时禁止取消（已签到的预约不受限）
+    max-advance-days: 30        # 最多可提前预约/候补的天数，与自然语言查座位的时间窗保持一致
 
   delay-queue:
     checkin-key: delay:checkin:unchecked   # 未签到释放延迟队列（ZSet）

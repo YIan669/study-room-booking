@@ -1,6 +1,6 @@
 # 自习室座位预约系统
 
-一个单体分层的座位预约后端：座位 / 预约 / 候补 / 用户 四条业务线，14 个 REST 接口（含自然语言查座位），8 个自动化测试。
+一个单体分层的座位预约后端：座位 / 预约 / 候补 / 用户 四条业务线，14 个 REST 接口（含自然语言查座位），14 个自动化测试。
 
 核心要解决的问题是**并发下的正确性**：同一座位同一时段绝不能被两个人同时占到；未签到的预约要自动释放并让给排队的人。
 
@@ -53,8 +53,9 @@ docker compose up --build
 # 1. 建库建表（注意：会 DROP 已有表，仅用于开发环境）
 mysql -uroot -p < sql/schema.sql
 
-# 2. 启动服务（数据库密码通过环境变量传入）
+# 2. 启动服务（数据库密码与 JWT 密钥都通过环境变量传入，缺任一个都会启动失败）
 export MYSQL_PASSWORD='你的 MySQL 密码'
+export JWT_SECRET='至少32字节的随机串，可用 openssl rand -base64 48 生成'
 mvn spring-boot:run
 
 # 3. 确认启动成功（另开一个终端）
@@ -79,22 +80,26 @@ Started StudyRoomApplication in X.XXX seconds
 ```bash
 mysql -uroot -p --default-character-set=utf8mb4 < sql/migration/V1__add_cancel_time.sql
 mysql -uroot -p --default-character-set=utf8mb4 < sql/migration/V2__waitlist_active_flag.sql
+mysql -uroot -p --default-character-set=utf8mb4 < sql/migration/V3__add_cancel_by.sql
 ```
 
-两个脚本都是幂等的，重复执行不会报错。V2 会把同一用户同一时段的多条历史排队收敛为最早一条。
+三个脚本都是幂等的，重复执行不会报错。V2 会把同一用户同一时段的多条历史排队收敛为最早一条；V3 增加 `cancel_by`，让管理员强制取消不再占用用户的月度配额。
 
 ### 配置项
 
 | 配置 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
 | 数据库用户 | `MYSQL_USER` | `root` | |
-| 数据库密码 | `MYSQL_PASSWORD` | 见 `application.yml` | 生产必须用环境变量覆盖 |
-| JWT 密钥 | `JWT_SECRET` | 见 `application.yml` | 生产必须用环境变量覆盖 |
+| 数据库密码 | `MYSQL_PASSWORD` | **无默认值** | 缺失即启动失败，避免静默用弱密码连库 |
+| JWT 密钥 | `JWT_SECRET` | **无默认值** | 至少 32 字节，缺失即启动失败 |
+| 演示数据开关 | `INIT_ENABLED` | `true` | 生产必须设 `false`，否则会创建 admin/123456 等账号 |
 | 初始账号密码 | — | 见 `application.yml` 的 `app.init.default-password` | 仅开发环境使用 |
+| 最多提前预约天数 | — | `30` | `app.booking.max-advance-days`，预约与候补共用 |
 | LLM 开关 | `LLM_ENABLED` | `false` | 关闭时自然语言查座位走本地关键词解析 |
 | LLM 地址 | `LLM_BASE_URL` | `https://api.openai.com` | OpenAI 兼容的 `/v1/chat/completions` |
 | LLM 密钥 | `LLM_API_KEY` | 空 | 生产必须用环境变量注入 |
 | LLM 模型 | `LLM_MODEL` | `gpt-4o-mini` | |
+| 跨域白名单 | `CORS_ALLOWED_ORIGINS` | 本地 5173 / 3000 | 逗号分隔的来源列表，留空等于关闭跨域；项目自带的 index.html 与接口同源，不依赖它 |
 
 初始账号：`demo`、`user1` ~ `user5`，密码取 `app.init.default-password` 的值。
 
@@ -120,6 +125,8 @@ mysql -uroot -p --default-character-set=utf8mb4 < sql/migration/V2__waitlist_act
 | GET | `/api/waitlist/my` | 是 | 我的候补 |
 
 时段编码固定三种：`MORNING` 08:00-12:00、`AFTERNOON` 13:00-17:00、`EVENING` 18:00-22:00。
+
+管理端接口（`/api/admin/**`，均要求 `role=1`，未在用户端页面暴露）：`stats`、`table?name=user|seat|reservation|waitlist&page=&size=`、座位的增/停用/删除、用户的停用/删除、`reservations/{id}/force-cancel`、`reset`。`table` 单页最多 200 条；强制取消不受配额与时间窗约束，但照常出延迟队列并触发候补递补。
 
 鉴权方式：请求头 `Authorization: Bearer <accessToken>`。
 
@@ -183,7 +190,7 @@ bash scripts/smoke-test.sh
 mvn test
 ```
 
-共 8 个用例：1 个并发抢座集成测试（3 轮 × 6 线程，每轮断言 1 成功 / 5 个 `40901`）+ 7 个自然语言解析单元测试。
+共 14 个用例：1 个并发抢座集成测试（3 轮 × 6 线程，每轮断言 1 成功 / 5 个 `40901`）+ 7 个自然语言解析单元测试 + 6 个管理端安全回归测试（强制取消不占配额、已终结预约被拒、密码哈希不外泄、删座位/删用户的并发保护）。
 
 集成测试默认用 Testcontainers 启动真实 MySQL 8 / Redis 7。**本机没有 Docker 时，集成测试自动跳过、构建仍然成功**（7 个单元测试照常执行），不会因为容器起不来把整个 `mvn package` 判成失败。
 
@@ -200,7 +207,7 @@ mvn test
 
 ### 持续集成
 
-`.github/workflows/ci.yml` 在每次 push / PR 时执行 `mvn verify`：MySQL 8 与 Redis 7 作为 service 容器，设置 `IT_EXTERNAL=true` 复用同一套 8 个测试，不依赖 Testcontainers 的 Docker 兼容性。
+`.github/workflows/ci.yml` 在每次 push / PR 时执行 `mvn verify`：MySQL 8 与 Redis 7 作为 service 容器，设置 `IT_EXTERNAL=true` 复用同一套 14 个测试，不依赖 Testcontainers 的 Docker 兼容性。
 
 ---
 
@@ -237,7 +244,13 @@ study-room-booking/
 - **未签到自动释放**：Redis ZSet 延迟队列（member = 预约 id，score = 到期时间戳），1 秒轮询，用 `ZREM` 抢占消费保证多实例安全；另设 60 秒 DB 兜底扫描防漏。
 - **候补递补**：座位释放事件在事务提交后触发，按候补创建时间取队首，在单事务内完成"标记已递补 + 插入新预约"，单条失败只回滚自身。
 - **双 token**：access 30 分钟、refresh 7 天且 jti 落 Redis 白名单，兼顾无状态与可吊销；续签带 30 秒宽限期，避免多标签页并发刷新互相踢下线。
-- **取消限制**：取消事务第一条 SQL 锁用户行，串行化同一用户的请求；开课前 15 分钟时间窗与自然月 3 次配额都在锁后校验，配额从 `reservation` 明细派生，不单独存计数。
+- **取消限制**：取消事务第一条 SQL 锁用户行，串行化同一用户的请求；开课前 15 分钟时间窗与自然月 3 次配额都在锁后校验，配额从 `reservation` 明细派生，不单独存计数。管理员强制取消走独立入口（`cancel_by=1`）：只跳过配额与时间窗，出延迟队列和发布座位释放事件照常执行，候补不会因为「管理员取消」而卡死。
+- **时间口径只有一套**：所有「现在」都取 `Slot.ZONE`（Asia/Shanghai），延迟队列按它换算成毫秒时间戳，兜底扫描把时间当参数传给 SQL 而不是用数据库 `NOW()`。三者同源，部署到 UTC 容器不会整体偏移 8 小时。
+- **禁用即失效**：管理员禁用或删除用户时写一个与 access ttl 同寿命的 Redis 标记（`auth:banned:{userId}`），拦截器一次 `hasKey` 就能拦下已签发的 token，不必为「禁用立即生效」让每个请求都回查数据库；Redis 抖动时降级放行。
+- **预约上限**：`app.booking.max-advance-days`（默认 30 天）同时约束直接预约与候补，避免把远期所有座位一次性占满。
+- **访问日志与操作留痕**：`AccessLogInterceptor` 一行一条记录方法、路径、状态码、userId、耗时，管理端单独打 `ADMIN_OP` 前缀便于审计；刻意不记请求体、`Authorization` 头和查询串，免得把口令与 token 写进日志。管理员校验直接复用鉴权拦截器挂在 request 上的角色，同一个 token 不重复验签。
+- **删除是「条件删除」而不是「先查后删」**：`SeatMapper.deleteIfIdle` / `UserMapper.deleteIfIdle` 把「没有活跃预约、没有活跃候补」写进同一条 `DELETE ... WHERE NOT EXISTS(...)`，检查与删除在一条语句里完成，避免两步之间刚好插进来一条预约、删完留下指向不存在座位/用户的脏数据。
+- **递补异步执行**：座位释放事件用 `@Async` 交给独立的 `ThreadPoolTaskExecutor`（队列满时 `CallerRunsPolicy` 退化为同步，不丢任务），取消请求不再等候补递补跑完才返回。
 - **登录防爆破**：Redis 滑动窗口按用户名计数，5 次失败锁 15 分钟；锁定期内不再累加，防止恶意续锁；Redis 异常时 fail-open，只记 ERROR。
 - **自然语言查座位**：LLM 只输出结构化筛选条件，服务端校验日期、时段与未来性；2 秒超时、非法输出重试一次后降级到本地关键词解析，模型没有写库权限。
 
@@ -250,3 +263,5 @@ study-room-booking/
 3. **兜底扫描是单机 `@Scheduled`**：多实例部署会重复扫描，建议引入 ShedLock；延迟队列主链路已用 `ZREM` 抢占，本身是安全的。
 4. **延迟释放精度为 1 秒**（轮询间隔），业务上签到截止按分钟级容忍，不承诺毫秒级。
 5. **自然语言查座位还没有按用户限流和解析缓存**，模型调用有成本；下一步复用登录防爆破的 Redis 计数做 10 次/分钟，并缓存高频 query 的解析结果。
+6. **递补是内存队列里的异步任务**：进程被强杀时，已释放座位对应的递补可能丢失，需要等下一次该座位释放或人工补偿；要做到不丢得把事件落库成任务表再消费。
+7. **删除用户只清理账号，不清理历史预约**：流水记录仍保留 `user_id`，用于统计；因为表间没有外键，这类软引用需要靠代码保证。

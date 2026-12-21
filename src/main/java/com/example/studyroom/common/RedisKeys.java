@@ -27,4 +27,12 @@ public final class RedisKeys {
     public static String loginLock(String username) {
         return "auth:login:lock:" + username;
     }
+
+    /**
+     * 账号禁用标记：存在即拒绝该用户的任何请求
+     * TTL 与 access token 同寿命，到期后自然清理，不会无限堆积
+     */
+    public static String userBanned(Long userId) {
+        return "auth:banned:" + userId;
+    }
 }

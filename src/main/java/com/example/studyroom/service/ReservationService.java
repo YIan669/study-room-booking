@@ -22,7 +22,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -37,8 +36,6 @@ import java.util.stream.Collectors;
 public class ReservationService {
 
     private static final Logger log = LoggerFactory.getLogger(ReservationService.class);
-    /** 配额按业务时区统计，避免服务器时区不同导致月初边界漂移 */
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final ReservationMapper reservationMapper;
     private final SeatMapper seatMapper;
@@ -48,6 +45,7 @@ public class ReservationService {
     private final int checkinGraceMinutes;  // 签到宽限分钟数
     private final int cancelLimitPerMonth;  // 每个用户自然月内最多取消次数
     private final int cancelWindowMinutes;  // 距时段开始不足该分钟数时禁止取消
+    private final int maxAdvanceDays;       // 最多可提前预约的天数
 
     public ReservationService(ReservationMapper reservationMapper,
                               SeatMapper seatMapper,
@@ -56,7 +54,8 @@ public class ReservationService {
                               ApplicationEventPublisher eventPublisher,
                               @Value("${app.booking.checkin-grace-minutes:15}") int checkinGraceMinutes,
                               @Value("${app.booking.cancel-limit-per-month:3}") int cancelLimitPerMonth,
-                              @Value("${app.booking.cancel-window-minutes:15}") int cancelWindowMinutes) {
+                              @Value("${app.booking.cancel-window-minutes:15}") int cancelWindowMinutes,
+                              @Value("${app.booking.max-advance-days:30}") int maxAdvanceDays) {
         this.reservationMapper = reservationMapper;
         this.seatMapper = seatMapper;
         this.userMapper = userMapper;
@@ -65,6 +64,7 @@ public class ReservationService {
         this.checkinGraceMinutes = checkinGraceMinutes;
         this.cancelLimitPerMonth = cancelLimitPerMonth;
         this.cancelWindowMinutes = cancelWindowMinutes;
+        this.maxAdvanceDays = maxAdvanceDays;
     }
 
     /**
@@ -82,10 +82,15 @@ public class ReservationService {
         }
 
         LocalDate date = req.getReserveDate();
+        // 上限约束：没有它，一个人可以把未来任意日期的整间自习室都占掉
+        if (date.isAfter(LocalDate.now(Slot.ZONE).plusDays(maxAdvanceDays))) {
+            throw new BizException(ErrorCode.DATE_ILLEGAL,
+                    "最多只能预约 " + maxAdvanceDays + " 天内的座位");
+        }
         LocalDateTime slotStart = LocalDateTime.of(date, slot.getStart());  // 时段开始
         LocalDateTime slotEnd = LocalDateTime.of(date, slot.getEnd());      // 时段结束
         // 时段已经开始的不允许再约，否则进来就是一条“入队即到期”的无效预约
-        if (slotStart.isBefore(LocalDateTime.now())) {
+        if (slotStart.isBefore(LocalDateTime.now(Slot.ZONE))) {
             throw new BizException(ErrorCode.PARAM_ERROR, "该时段已开始，无法预约");
         }
         LocalDateTime deadline = slotStart.plusMinutes(checkinGraceMinutes); // 签到截止
@@ -141,14 +146,14 @@ public class ReservationService {
         //    边界：恰好等于 N 分钟时拒绝（now 不早于截止点即拒绝）
         if (target.getStatus() == 0) {
             LocalDateTime cancelDeadline = target.getSlotStart().minusMinutes(cancelWindowMinutes);
-            if (!LocalDateTime.now(ZONE).isBefore(cancelDeadline)) {
+            if (!LocalDateTime.now(Slot.ZONE).isBefore(cancelDeadline)) {
                 throw new BizException(ErrorCode.CANCEL_WINDOW_CLOSED,
                         "距开课不足 " + cancelWindowMinutes + " 分钟，无法取消");
             }
         }
 
         // ④ 自然月配额：每月 1 日 0 点清零，口径为「取消动作发生的月份」
-        LocalDateTime monthStart = LocalDate.now(ZONE).withDayOfMonth(1).atStartOfDay();
+        LocalDateTime monthStart = LocalDate.now(Slot.ZONE).withDayOfMonth(1).atStartOfDay();
         int used = reservationMapper.countCancelled(userId, monthStart, monthStart.plusMonths(1));
         if (used >= cancelLimitPerMonth) {
             throw new BizException(ErrorCode.CANCEL_QUOTA_EXCEEDED,
@@ -156,7 +161,7 @@ public class ReservationService {
         }
 
         // ⑤ CAS 取消，成功后写入 cancel_time；配额从明细派生，不单独存计数
-        int rows = reservationMapper.casCancel(reservationId, userId, LocalDateTime.now(ZONE));
+        int rows = reservationMapper.casCancel(reservationId, userId, LocalDateTime.now(Slot.ZONE));
         if (rows != 1) {
             // 前面已校验状态，走到这里说明并发下状态刚被别的事务改掉
             throw new BizException(ErrorCode.RESERVATION_STATE_ERROR, "该预约已取消或已过期");
@@ -165,6 +170,32 @@ public class ReservationService {
         Reservation r = reservationMapper.selectById(reservationId);
         // 事务提交后才触发递补，确保释放已落库
         eventPublisher.publishEvent(new SeatReleasedEvent(r.getSeatId(), r.getReserveDate(), r.getSlotCode()));
+    }
+
+    /**
+     * 管理员强制取消：不受用户侧的时间窗与月度配额约束
+     * 但「释放座位」的后续动作必须和用户取消完全一致：
+     * 出延迟队列 + 发布座位释放事件，否则候补永远不会被递补上来，
+     * 而且 cancel_by 记 1，月度配额统计不会把这笔账算到用户头上
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void adminCancel(Long reservationId) {
+        Reservation target = reservationMapper.selectById(reservationId);
+        if (target == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "预约不存在");
+        }
+        if (target.getActiveFlag() == null || target.getActiveFlag() != 1) {
+            throw new BizException(ErrorCode.RESERVATION_STATE_ERROR, "该预约已终结");
+        }
+        // CAS：并发下可能已被用户自己取消或超时释放，只有改到 1 行才算成功
+        int rows = reservationMapper.casAdminCancel(reservationId, LocalDateTime.now(Slot.ZONE));
+        if (rows != 1) {
+            throw new BizException(ErrorCode.RESERVATION_STATE_ERROR, "该预约已终结");
+        }
+        delayQueueService.remove(reservationId);
+        // 座位信息不随取消变化，直接用取消前读到的值
+        eventPublisher.publishEvent(
+                new SeatReleasedEvent(target.getSeatId(), target.getReserveDate(), target.getSlotCode()));
     }
 
     /** 签到：只对待签到记录生效 */

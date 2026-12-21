@@ -6,6 +6,11 @@ spring:
       mode: always
       schema-locations: file:./sql/schema.sql
 
+# 主配置不再提供 JWT 默认密钥，测试环境单独给一份（仅用于测试，不要复用到任何部署环境）
+app:
+  jwt:
+    secret: dGVzdC1vbmx5LXNlY3JldC1mb3Itc3R1ZHktcm9vbS1ib29raW5nLXVuaXQtdGVzdHM=
+
 # 测试日志保持干净，不再打印每条 SQL
 mybatis-plus:
   configuration:

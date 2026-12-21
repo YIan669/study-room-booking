@@ -29,17 +29,26 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     int casExpire(@Param("id") Long id);
 
     /** 用户取消：待签到或已签到都允许取消，取消即释放座位并记录取消时间 */
-    @Update("UPDATE reservation SET status = 2, active_flag = NULL, cancel_time = #{cancelTime} " +
+    @Update("UPDATE reservation SET status = 2, active_flag = NULL, cancel_time = #{cancelTime}, cancel_by = 0 " +
             "WHERE id = #{id} AND user_id = #{userId} AND status IN (0, 1) AND active_flag = 1")
     int casCancel(@Param("id") Long id, @Param("userId") Long userId,
                   @Param("cancelTime") LocalDateTime cancelTime);
 
     /**
+     * 管理员强制取消：不校验用户与配额，但同样要释放座位并记时间
+     * cancel_by = 1 让它与用户主动取消区分开，月度配额统计时被排除
+     */
+    @Update("UPDATE reservation SET status = 2, active_flag = NULL, cancel_time = #{cancelTime}, cancel_by = 1 " +
+            "WHERE id = #{id} AND status IN (0, 1) AND active_flag = 1")
+    int casAdminCancel(@Param("id") Long id, @Param("cancelTime") LocalDateTime cancelTime);
+
+    /**
      * 统计某用户在一个自然月内成功取消的预约条数
      * 配额从预约明细派生，不单独存计数：取消记录被清掉，次数自然归零
+     * 只数 cancel_by = 0：管理员强制取消不算用户的额度
      */
     @Select("SELECT COUNT(*) FROM reservation WHERE user_id = #{userId} AND status = 2 " +
-            "AND cancel_time >= #{start} AND cancel_time < #{end}")
+            "AND cancel_by = 0 AND cancel_time >= #{start} AND cancel_time < #{end}")
     int countCancelled(@Param("userId") Long userId,
                        @Param("start") LocalDateTime start,
                        @Param("end") LocalDateTime end);
@@ -52,10 +61,13 @@ public interface ReservationMapper extends BaseMapper<Reservation> {
     /**
      * 兜底扫描：找出已过签到截止时间但仍待签到的记录
      * ZSet 延迟队列只是加速通道，DB 才是事实来源，服务宕机后靠它补齐
+     * 截止时间由调用方按业务时区算好传进来，不用数据库的 NOW()：
+     * 否则应用与数据库时区不一致时，兜底扫描会比延迟队列早/晚整整几小时
      */
     @Select("SELECT * FROM reservation WHERE status = 0 AND active_flag = 1 " +
-            "AND checkin_deadline < NOW() ORDER BY checkin_deadline LIMIT #{limit}")
-    List<Reservation> selectExpired(@Param("limit") int limit);
+            "AND checkin_deadline < #{now} ORDER BY checkin_deadline LIMIT #{limit}")
+    List<Reservation> selectExpired(@Param("now") LocalDateTime now,
+                                    @Param("limit") int limit);
 
     /** 查询某天某时段已被占用的座位 id 集合，供前端渲染座位图 */
     @Select("SELECT seat_id FROM reservation WHERE reserve_date = #{date} " +

@@ -3,6 +3,7 @@ package com.example.studyroom.domain;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 
 /**
  * 时段定义
@@ -13,6 +14,12 @@ public enum Slot {
     MORNING("08:00", "12:00"),      // 上午场
     AFTERNOON("13:00", "17:00"),    // 下午场
     EVENING("18:00", "22:00");      // 晚场
+
+    /**
+     * 业务时区：时段、签到截止、取消配额、延迟队列全部按它计算
+     * 只在这里定义一次，避免同一个系统里出现「配额按东八区、延迟队列按服务器时区」的口径漂移
+     */
+    public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final LocalTime start; // 时段开始
     private final LocalTime end;   // 时段结束

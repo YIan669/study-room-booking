@@ -37,10 +37,16 @@ public class Reservation {
     private Integer activeFlag;
 
     /**
-     * 取消时间：仅 status=2（用户主动取消）时非空
+     * 取消时间：仅 status=2（已取消）时非空
      * 月度配额按该字段统计，不能复用 updateTime —— 签到、超时释放都会刷新它
      */
     private LocalDateTime cancelTime;
+
+    /**
+     * 取消主体：0-用户主动取消 1-管理员强制取消
+     * 月度配额只统计 0：管理员介入纠纷造成的取消不该记在用户头上
+     */
+    private Integer cancelBy;
 
     private LocalDateTime createTime;
     private LocalDateTime updateTime;

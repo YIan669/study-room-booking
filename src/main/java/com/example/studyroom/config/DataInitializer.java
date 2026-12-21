@@ -27,19 +27,28 @@ public class DataInitializer implements ApplicationRunner {
     private final PasswordEncoder passwordEncoder;
 
     private final String defaultPassword;   // 初始账号密码，从配置文件读取，不在代码里写死
+    private final boolean enabled;          // 是否允许初始化演示数据（生产必须关掉）
 
     public DataInitializer(SeatMapper seatMapper,
                            UserMapper userMapper,
                            PasswordEncoder passwordEncoder,
-                           @Value("${app.init.default-password:123456}") String defaultPassword) {
+                           @Value("${app.init.default-password:123456}") String defaultPassword,
+                           @Value("${app.init.enabled:true}") boolean enabled) {
         this.seatMapper = seatMapper;
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.defaultPassword = defaultPassword;   // 把配置值存进字段，供创建账号时使用
+        this.enabled = enabled;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        // 生产环境把 app.init.enabled 设为 false：
+        // 否则每次部署都会自动生成 admin/123456 这类演示账号，等于给系统留一把公共钥匙
+        if (!enabled) {
+            log.info("演示数据初始化已关闭（app.init.enabled=false）");
+            return;
+        }
         initSeats();    // 空库才插座位
         initUsers();    // 空库才插账号
     }

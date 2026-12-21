@@ -47,6 +47,8 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      # 仅本地演示用的固定密钥；任何真实部署都必须用 JWT_SECRET 覆盖
+      JWT_SECRET: ${JWT_SECRET:-c3R1ZHktcm9vbS1ib29raW5nLXN5c3RlbS1qd3Qtc2VjcmV0LWtleS0yMDI2}
     ports:
       - "8080:8080"
     restart: on-failure

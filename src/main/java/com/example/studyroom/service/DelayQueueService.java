@@ -1,5 +1,6 @@
 package com.example.studyroom.service;
 
+import com.example.studyroom.domain.Slot;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -9,7 +10,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -105,7 +105,8 @@ public class DelayQueueService {
     // ==================== 内部实现：两条队列共用 ====================
 
     private void push(String key, String member, LocalDateTime deadline) {
-        double score = deadline.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        // 必须用业务时区换算：用服务器默认时区的话，部署到 UTC 容器里整个延迟队列会偏 8 小时
+        double score = deadline.atZone(Slot.ZONE).toInstant().toEpochMilli();
         redis.opsForZSet().add(key, member, score);
     }
 

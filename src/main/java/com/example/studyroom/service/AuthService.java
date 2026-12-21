@@ -165,6 +165,25 @@ public class AuthService {
         }
     }
 
+    /**
+     * 同步账号禁用状态到 Redis
+     * access token 是无状态的，禁用后本来最多还能再用 30 分钟；
+     * 这里写一个与 access ttl 同寿命的标记，拦截器一次 hasKey 就能让封禁立即生效，
+     * 不必为了「禁用即失效」让每个请求都回查一次数据库
+     */
+    public void syncBanState(Long userId, Integer status) {
+        try {
+            if (status != null && status == 1) {
+                redis.delete(RedisKeys.userBanned(userId)); // 解禁：立刻恢复访问
+                return;
+            }
+            redis.opsForValue().set(RedisKeys.userBanned(userId), "1",
+                    jwtProperties.getAccessTtl().toMillis(), TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            log.error("账号禁用状态同步失败，最迟一个 access token 周期后才生效 userId={}", userId, e);
+        }
+    }
+
     /** 查询个人信息 */
     public User currentUser(Long userId) {
         User user = userMapper.selectById(userId);

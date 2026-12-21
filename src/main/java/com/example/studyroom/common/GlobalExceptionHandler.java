@@ -35,6 +35,15 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(400).body(Result.fail(ErrorCode.PARAM_ERROR, msg));
     }
 
+    /**
+     * 非法参数：调用方传错值属于客户端错误，不该回 500
+     * 例如日期格式错误、枚举值不认识；这类异常在业务代码里允许直接抛出
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Result<Void>> handleIllegalArgument(IllegalArgumentException e) {
+        return ResponseEntity.status(400).body(Result.fail(ErrorCode.PARAM_ERROR, e.getMessage()));
+    }
+
     /** 唯一索引冲突兜底：正常业务路径已在 service 内单独捕获，这里防止漏网 */
     @ExceptionHandler(DuplicateKeyException.class)
     public ResponseEntity<Result<Void>> handleDuplicate(DuplicateKeyException e) {

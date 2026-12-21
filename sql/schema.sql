@@ -64,6 +64,7 @@ CREATE TABLE `reservation`
     `slot_end`         DATETIME        NOT NULL COMMENT '时段结束时间',
     `checkin_deadline` DATETIME        NOT NULL COMMENT '签到截止时间，超时未签到则释放',
     `cancel_time`      DATETIME                 DEFAULT NULL COMMENT '取消时间，自然月取消次数统计依据',
+    `cancel_by`        TINYINT         NOT NULL DEFAULT 0 COMMENT '取消主体：0-用户主动 1-管理员强制（仅 status=2 有效，配额只统计 0）',
     `status`           TINYINT         NOT NULL DEFAULT 0 COMMENT '状态：0-待签到 1-已签到 2-已取消 3-已过期释放',
     `source`           TINYINT         NOT NULL DEFAULT 0 COMMENT '来源：0-自主预约 1-候补递补',
     `active_flag`      TINYINT                  DEFAULT 1 COMMENT '占用标记：1-占用中 NULL-已释放（参与唯一索引）',

@@ -1,5 +1,6 @@
 package com.example.studyroom.job;
 
+import com.example.studyroom.domain.Slot;
 import com.example.studyroom.entity.Reservation;
 import com.example.studyroom.mapper.ReservationMapper;
 import com.example.studyroom.service.DelayQueueService;
@@ -9,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -56,7 +58,8 @@ public class ReservationExpireJob {
     /** 兜底链路：DB 才是事实来源 */
     @Scheduled(fixedDelay = 60_000L)
     public void fallbackScan() {
-        List<Reservation> expired = reservationMapper.selectExpired(FALLBACK_LIMIT);
+        List<Reservation> expired = reservationMapper.selectExpired(
+                LocalDateTime.now(Slot.ZONE), FALLBACK_LIMIT);
         if (expired.isEmpty()) {
             return;
         }

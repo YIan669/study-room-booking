@@ -23,7 +23,8 @@ import java.util.Optional;
 @Service
 public class NlSearchService {
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    /** 业务时区统一取 Slot.ZONE，不在这里另立一份 */
+    private static final ZoneId ZONE = Slot.ZONE;
 
     private final LlmSeatQueryClient llmClient;
     private final FallbackSeatQueryParser fallbackParser;

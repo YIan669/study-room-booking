@@ -68,7 +68,7 @@ public class WaitlistPromotionService {
         // 释放又触发下一位递补 —— 整条队列连环空转，一条也递补不成
         LocalDateTime expireAt = WaitlistRules.expireAt(
                 w.getReserveDate(), w.getSlotCode(), expireBeforeMinutes);
-        if (LocalDateTime.now().isAfter(expireAt)) {
+        if (LocalDateTime.now(Slot.ZONE).isAfter(expireAt)) {
             waitlistMapper.casExpire(waitId, WaitlistRules.expireReason(expireBeforeMinutes));
             log.info("候补已过有效期，递补终止 waitId={} expireAt={}", waitId, expireAt);
             return false;
